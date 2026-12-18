@@ -1,0 +1,88 @@
+"""Integration tests: the real SQL against a real PostGIS database.
+
+They only run when TEST_DATABASE_URL is set (GitHub Actions sets it and starts
+a PostGIS container). Point it at a database used only for tests: every test
+empties the earthquakes table.
+"""
+
+import os
+from datetime import UTC, datetime
+
+import psycopg
+import pytest
+
+from quakes_api.load import ensure_schema, upsert_rows
+from quakes_api.repo import Repo
+
+TEST_URL = os.getenv("TEST_DATABASE_URL")
+pytestmark = pytest.mark.skipif(not TEST_URL, reason="TEST_DATABASE_URL not set")
+
+SEATTLE = (47.608, -122.335)  # lat, lon
+
+
+def row(fid, lat, lon, mag=1.0):
+    return {
+        "id": fid,
+        "magnitude": mag,
+        "place": "test",
+        "depth_km": 10.0,
+        "url": "u",
+        "occurred_at": datetime(2026, 12, 1, tzinfo=UTC),
+        "lat": lat,
+        "lon": lon,
+    }
+
+
+# Known places: about 0, 10, 30 and 150 km from downtown Seattle.
+ROWS = [
+    row("here", 47.608, -122.335, mag=2.5),
+    row("ten_km_south", 47.518, -122.335, mag=0.5),  # 0.09 degrees of latitude = 10 km
+    row("thirty_km_north", 47.878, -122.335, mag=1.8),
+    row("spokane", 47.659, -117.426, mag=3.0),
+]
+
+
+@pytest.fixture
+def repo():
+    with psycopg.connect(TEST_URL) as conn:
+        ensure_schema(conn)
+        conn.execute("TRUNCATE earthquakes")
+        assert upsert_rows(conn, ROWS) == len(ROWS)
+    return Repo(TEST_URL)
+
+
+def test_count(repo):
+    assert repo.count() == 4
+
+
+def test_near_finds_only_quakes_inside_the_radius(repo):
+    ids = [r["id"] for r in repo.near(*SEATTLE, km=20)]
+    assert ids == ["here", "ten_km_south"]  # nearest first; 30 km and Spokane left out
+
+
+def test_distances_are_real_kilometers(repo):
+    rows = {r["id"]: r for r in repo.near(*SEATTLE, km=50)}
+    assert rows["here"]["distance_km"] == pytest.approx(0, abs=0.01)
+    assert rows["ten_km_south"]["distance_km"] == pytest.approx(10.0, abs=0.1)
+    assert rows["thirty_km_north"]["distance_km"] == pytest.approx(30.0, abs=0.2)
+
+
+def test_min_magnitude_filter(repo):
+    ids = [r["id"] for r in repo.near(*SEATTLE, km=50, min_mag=1.5)]
+    assert ids == ["here", "thirty_km_north"]
+
+
+def test_limit(repo):
+    assert len(repo.near(*SEATTLE, km=500, limit=2)) == 2
+
+
+def test_get_one(repo):
+    assert repo.get("spokane")["magnitude"] == 3.0
+    assert repo.get("missing") is None
+
+
+def test_upsert_updates_instead_of_duplicating(repo):
+    with psycopg.connect(TEST_URL) as conn:
+        upsert_rows(conn, [row("here", 47.608, -122.335, mag=4.0)])
+    assert repo.count() == 4
+    assert repo.get("here")["magnitude"] == 4.0

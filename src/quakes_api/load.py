@@ -38,6 +38,22 @@ def database_url():
     return url
 
 
+def ensure_schema(conn):
+    """Create the earthquakes table and indexes if they don't exist yet."""
+    conn.execute(SCHEMA.read_text())
+
+
+def upsert_rows(conn, rows):
+    """Insert new earthquakes and update ones already in the table.
+
+    Returns how many of these rows are now in the table (should equal len(rows)).
+    """
+    with conn.cursor() as cur:
+        cur.executemany(UPSERT, rows)
+    ids = [r["id"] for r in rows]
+    return conn.execute("SELECT count(*) FROM earthquakes WHERE id = ANY(%s)", (ids,)).fetchone()[0]
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(prog="quakes-load", description=__doc__.splitlines()[0])
     parser.add_argument("--days", type=int, default=30, help="days of data to fetch (default 30)")
@@ -51,13 +67,8 @@ def main(argv=None):
     print(f"Features in source: {len(geojson.get('features', []))}  |  valid rows: {len(rows)}")
 
     with psycopg.connect(database_url()) as conn:
-        conn.execute(SCHEMA.read_text())
-        with conn.cursor() as cur:
-            cur.executemany(UPSERT, rows)
-        ids = [r["id"] for r in rows]
-        loaded = conn.execute(
-            "SELECT count(*) FROM earthquakes WHERE id = ANY(%s)", (ids,)
-        ).fetchone()[0]
+        ensure_schema(conn)
+        loaded = upsert_rows(conn, rows)
         total = conn.execute("SELECT count(*) FROM earthquakes").fetchone()[0]
 
     status = "MATCH" if loaded == len(rows) else "MISMATCH"
