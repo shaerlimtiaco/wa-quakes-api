@@ -37,6 +37,17 @@ require([
     radiusLabel.textContent = radiusInput.value;
   });
 
+  // When the API answers with an error, show its own explanation if it sent one.
+  async function errorText(response, what) {
+    try {
+      const body = await response.json();
+      if (body.detail) return `${what}: ${typeof body.detail === "string" ? body.detail : "invalid request"}`;
+    } catch (err) {
+      // not JSON; fall through
+    }
+    return `${what} returned ${response.status}`;
+  }
+
   function setStatus(message, isError = false) {
     statusEl.textContent = message;
     statusEl.classList.toggle("error", isError);
@@ -77,12 +88,12 @@ require([
         fetch(`${API_URL}/earthquakes/near?${params}`),
         fetch(`${API_URL}/faults/near?${faultParams}`),
       ]);
-      if (!quakeRes.ok) throw new Error(`the earthquake search returned ${quakeRes.status}`);
-      if (!faultRes.ok) throw new Error(`the fault search returned ${faultRes.status}`);
+      if (!quakeRes.ok) throw new Error(await errorText(quakeRes, "Earthquake search"));
+      if (!faultRes.ok) throw new Error(await errorText(faultRes, "Fault search"));
       data = await quakeRes.json();
       faults = await faultRes.json();
     } catch (err) {
-      setStatus(`Search failed: ${err.message}. Is the API running?`, true);
+      setStatus(`Search failed. ${err.message}`, true);
       return;
     }
 

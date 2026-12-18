@@ -1,21 +1,69 @@
 """The REST API. Run it with:  uvicorn quakes_api.app:app --reload"""
 
+import logging
 import os
+from contextlib import asynccontextmanager
 from datetime import UTC
 from functools import lru_cache
 from typing import Annotated
 
-from fastapi import Depends, FastAPI, HTTPException, Query
+import psycopg
+from fastapi import Depends, FastAPI, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 
 from quakes_api import __version__
+from quakes_api.load import ensure_schema
 from quakes_api.repo import Repo
+
+log = logging.getLogger("quakes_api")
+
+
+@asynccontextmanager
+async def lifespan(app):
+    """Runs once when the API starts: make sure every table exists.
+
+    Then a layer that hasn't been loaded yet returns an empty list instead of
+    crashing. If the database isn't reachable, the API still starts; requests
+    then get a clear 503 error (see the handlers below).
+    """
+    try:
+        with psycopg.connect(get_repo().url) as conn:
+            ensure_schema(conn)
+        log.info("Database tables checked")
+    except Exception as err:  # startup must never crash the API
+        log.warning("Could not prepare the database at startup: %s", err)
+    yield
+
 
 app = FastAPI(
     title="Washington Earthquakes API",
     version=__version__,
     description="Recent Washington earthquakes from USGS, served from PostGIS.",
+    lifespan=lifespan,
 )
+
+
+# Turn database problems into clear JSON errors. Because these are *handled*
+# errors, the CORS middleware still adds its header, so the browser shows the
+# message instead of a vague "Failed to fetch".
+@app.exception_handler(psycopg.errors.UndefinedTable)
+async def table_missing(request: Request, exc: Exception):
+    log.warning("Missing table: %s", exc)
+    return JSONResponse(
+        status_code=503,
+        content={"detail": "This data hasn't been loaded yet. Run the matching loader."},
+    )
+
+
+@app.exception_handler(psycopg.OperationalError)
+async def database_unreachable(request: Request, exc: Exception):
+    log.warning("Database unreachable: %s", exc)
+    return JSONResponse(
+        status_code=503,
+        content={"detail": "The database isn't reachable right now. Try again shortly."},
+    )
+
 
 # CORS: browsers only let a web page call this API if the page's address is on this list.
 # Local development (the web map served on port 5500) and the GitHub Pages site.

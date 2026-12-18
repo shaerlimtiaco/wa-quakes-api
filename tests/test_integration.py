@@ -153,3 +153,22 @@ def test_magnetic_edge_compared_with_nearest_fault(repo):
     assert edge["nearest_fault"] == "Test fault"
     assert edge["min_km"] == pytest.approx(1.0, abs=0.05)
     assert edge["avg_km"] == pytest.approx(1.0, abs=0.05)
+
+
+def test_startup_creates_missing_tables(repo, monkeypatch):
+    # Drop a table, start the API, and check the startup step recreated it.
+    from fastapi.testclient import TestClient
+
+    from quakes_api import app as app_module
+
+    with psycopg.connect(TEST_URL) as conn:
+        conn.execute("DROP TABLE IF EXISTS magnetic_edges")
+    monkeypatch.setenv("DATABASE_URL", TEST_URL)
+    app_module.get_repo.cache_clear()
+    try:
+        with TestClient(app_module.app) as client:  # "with" runs the startup step
+            r = client.get("/magnetic-edges")
+        assert r.status_code == 200
+        assert r.json()["count"] == 0  # empty, not a crash
+    finally:
+        app_module.get_repo.cache_clear()

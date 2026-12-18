@@ -2,6 +2,7 @@
 
 from datetime import UTC, datetime
 
+import psycopg
 import pytest
 from fastapi.testclient import TestClient
 
@@ -175,3 +176,37 @@ def test_magnetic_edges(client_and_repo):
     assert props["min_km"] == 0.12
     assert props["avg_km"] == 0.88
     assert body["features"][0]["geometry"]["type"] == "LineString"
+
+
+class BrokenRepo(FakeRepo):
+    """A repository whose database calls fail the ways a real one can."""
+
+    def __init__(self, error):
+        super().__init__()
+        self.error = error
+
+    def near(self, *args, **kwargs):
+        raise self.error
+
+    def magnetic_edges(self):
+        raise self.error
+
+
+@pytest.mark.parametrize(
+    ("error", "message"),
+    [
+        (psycopg.errors.UndefinedTable("relation does not exist"), "hasn't been loaded"),
+        (psycopg.OperationalError("connection refused"), "isn't reachable"),
+    ],
+)
+def test_database_problems_become_clear_503s(error, message):
+    app.dependency_overrides[get_repo] = lambda: BrokenRepo(error)
+    try:
+        client = TestClient(app)
+        r = client.get("/magnetic-edges", headers={"Origin": "http://localhost:5500"})
+        assert r.status_code == 503
+        assert message in r.json()["detail"]
+        # The browser can read this error because the CORS header is still there.
+        assert r.headers["access-control-allow-origin"] == "http://localhost:5500"
+    finally:
+        app.dependency_overrides.clear()
