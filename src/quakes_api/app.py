@@ -1,10 +1,12 @@
 """The REST API. Run it with:  uvicorn quakes_api.app:app --reload"""
 
+import os
 from datetime import UTC
 from functools import lru_cache
 from typing import Annotated
 
 from fastapi import Depends, FastAPI, HTTPException, Query
+from fastapi.middleware.cors import CORSMiddleware
 
 from quakes_api import __version__
 from quakes_api.repo import Repo
@@ -13,6 +15,18 @@ app = FastAPI(
     title="Washington Earthquakes API",
     version=__version__,
     description="Recent Washington earthquakes from USGS, served from PostGIS.",
+)
+
+# CORS: browsers only let a web page call this API if the page's address is on this list.
+# Local development (the web map served on port 5500) and the GitHub Pages site.
+DEFAULT_ORIGINS = [
+    "http://localhost:5500",
+    "http://127.0.0.1:5500",
+    "https://shaerlimtiaco.github.io",
+]
+ALLOWED_ORIGINS = os.getenv("CORS_ORIGINS", ",".join(DEFAULT_ORIGINS)).split(",")
+app.add_middleware(
+    CORSMiddleware, allow_origins=ALLOWED_ORIGINS, allow_methods=["GET"], allow_headers=["*"]
 )
 
 

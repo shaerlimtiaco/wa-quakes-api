@@ -98,3 +98,15 @@ def test_unknown_earthquake_is_404(client_and_repo):
     client, _ = client_and_repo
     r = client.get("/earthquakes/nope")
     assert r.status_code == 404
+
+
+def test_cors_allows_the_web_map(client_and_repo):
+    client, _ = client_and_repo
+    r = client.get("/health", headers={"Origin": "http://localhost:5500"})
+    assert r.headers["access-control-allow-origin"] == "http://localhost:5500"
+
+
+def test_cors_blocks_unknown_sites(client_and_repo):
+    client, _ = client_and_repo
+    r = client.get("/health", headers={"Origin": "https://some-other-site.example"})
+    assert "access-control-allow-origin" not in r.headers
