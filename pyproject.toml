@@ -7,10 +7,10 @@ name = "quakes-api"
 version = "0.1.0"
 description = "A geospatial REST API for Washington earthquakes (PostGIS + FastAPI)"
 requires-python = ">=3.11"
-dependencies = ["psycopg[binary]>=3.1", "requests", "python-dotenv"]
+dependencies = ["psycopg[binary]>=3.1", "requests", "python-dotenv", "fastapi", "uvicorn[standard]"]
 
 [project.optional-dependencies]
-dev = ["pytest", "ruff"]
+dev = ["pytest", "ruff", "httpx"]
 
 [project.scripts]
 quakes-load = "quakes_api.load:main"
