@@ -2,53 +2,93 @@
 
 [![ci](https://github.com/shaerlimtiaco/wa-quakes-api/actions/workflows/ci.yml/badge.svg)](https://github.com/shaerlimtiaco/wa-quakes-api/actions/workflows/ci.yml)
 
-A geospatial REST API for recent Washington earthquakes. A loader pulls events from the USGS earthquake service into **PostGIS**, and a **FastAPI** service answers spatial questions like *"which earthquakes happened within 50 km of downtown Seattle?"*, returning **GeoJSON** that web maps can display directly. Everything runs in **Docker**.
+A geospatial REST API and web map for Washington earthquakes, mapped faults and magnetic edges. Loaders bring three datasets into **PostGIS**, a **FastAPI** service answers spatial questions and returns **GeoJSON**, and a web map built with the **ArcGIS Maps SDK for JavaScript** displays the results. Everything runs in **Docker**.
 
 ```
-USGS earthquake service ──> quakes-load ──> PostGIS (Docker) <── FastAPI (Docker) <── browser / web map
+USGS earthquakes ────────> quakes-load  ──┐
+USGS Quaternary faults ──> quakes-faults ─┼─> PostGIS <── FastAPI <── web map / any client
+1973 magnetic edges ─────> quakes-edges ──┘   (Docker)    (Docker)
 ```
+
+The magnetic edges come from my companion project, [puget-aeromag](https://github.com/shaerlimtiaco/puget-aeromag), which processes a 1973 aeromagnetic survey of Puget Sound.
+
+## What it found
+
+Strong magnetic edges traced from the 1973 survey line up with the mapped Seattle fault zone:
+
+| Edge | Length | Average distance to Seattle fault zone strands |
+|---|---|---|
+| 3 | 22.3 km | 0.85 km |
+| 6 | 18.0 km | 0.44 km |
+
+Other edges sit along the Tacoma fault and the Hood Canal fault zone, about 1.5 km or closer on average.
+
+This is a **validation, not a discovery**. USGS scientists used aeromagnetic data to map the Seattle fault zone (Blakely and others, 2002, *GSA Bulletin*). Working independently from the raw 1973 survey, this project reproduces the published fault location to within about 1 km.
 
 ## Endpoints
 
 | Endpoint | Returns |
 |---|---|
 | `GET /health` | API status and how many earthquakes are loaded |
-| `GET /earthquakes/near?lat=&lon=&km=&min_mag=&limit=` | Earthquakes within `km` of a point, nearest first, as a GeoJSON FeatureCollection |
-| `GET /earthquakes/{id}` | One earthquake by its USGS id, as a GeoJSON Feature (404 if not found) |
+| `GET /earthquakes/stats` | Total earthquakes, largest magnitude and average depth |
+| `GET /earthquakes/near?lat=&lon=&km=&min_mag=&limit=` | Earthquakes within `km` of a point, nearest first |
+| `GET /earthquakes/{id}` | One earthquake by its USGS id (404 if not found) |
+| `GET /faults/near?lat=&lon=&km=&limit=` | Mapped fault sections within `km` of a point, nearest first |
+| `GET /magnetic-edges` | Each magnetic edge with its nearest fault, closest approach and average distance |
 | `GET /docs` | Interactive API documentation |
 
-Example: `/earthquakes/near?lat=47.608&lon=-122.335&km=50` returned 31 earthquakes in the last 30 days within 50 km of downtown Seattle, the closest a M1.6 near Burien.
-
-Inputs are validated: latitude -90 to 90, longitude -180 to 180, radius above 0 and up to 500 km, limit 1 to 500. Invalid requests get a `422` with an explanation.
+Inputs are validated (latitude, longitude, radius and limit ranges), and bad requests get a `422` that explains the problem. If a dataset hasn't been loaded or the database is unreachable, the API answers `503` with a plain-language message instead of crashing.
 
 ## Run it
 
-Requires Docker Desktop.
+Requires Docker Desktop. On Windows (Command Prompt):
 
 ```
-copy .env.example .env        # then set POSTGRES_PASSWORD in .env
-docker compose up --build -d  # builds the API image, starts PostGIS and the API
-docker compose run --rm api quakes-load   # loads the last 30 days from USGS
+copy .env.example .env
+docker compose up --build -d
+docker compose run --rm api quakes-load
+docker compose run --rm -v "%cd%\data:/data" api quakes-faults load /data/qfaults/SHP/Qfaults_US_Database.shp
+docker compose run --rm -v "%cd%\data:/data" api quakes-edges load /data/magnetic_edges.geojson
 ```
 
-Then open http://127.0.0.1:8000/docs.
+Set `POSTGRES_PASSWORD` in `.env` before starting. The fault and edge files go in `data/`, which is kept out of Git. Then open http://127.0.0.1:8000/docs.
+
+To see the web map, serve the `web` folder and open http://localhost:5500:
+
+```
+cd web
+python -m http.server 5500
+```
+
+Click anywhere on the map to see nearby earthquakes and faults.
 
 ## How it's built
 
-- **PostGIS table** with a `geography(Point, 4326)` column, so distances are true meters on the Earth's surface, and a **GIST spatial index** so radius searches skip faraway rows.
-- **Idempotent loader**: an upsert (`ON CONFLICT DO UPDATE`) means reruns update events instead of duplicating them. Each run reconciles the rows it loaded against the table and reports `MATCH` or `MISMATCH`.
-- **Repository pattern and dependency injection**: all SQL lives in `repo.py`; the API receives its repository from `get_repo`, so tests can swap in a fake.
-- **Docker**: a slim Python image running as a non-root user, and Docker Compose with a database health check, a private network (the database is not exposed outside it) and a persistent volume.
-- **Secrets**: the database password lives only in `.env`, which is excluded from Git and from the Docker image.
+- **PostGIS** `geography` columns, so distances are true kilometers on the Earth's surface, with **GIST spatial indexes**. Nearest-first searches use the `<->` operator.
+- **Loaders that check themselves**: the earthquake loader upserts (`ON CONFLICT DO UPDATE`), so reruns never duplicate events. The fault and edge loaders replace their tables in one transaction. Each loader compares what it loaded with what's in the table and reports `MATCH` or `MISMATCH`.
+- **Migrations**: numbered SQL files run in order at startup, so a missing table is recreated automatically.
+- **Repository pattern and dependency injection**: all SQL lives in `repo.py`, and tests swap in a fake repository.
+- **Docker**: a slim Python image running as a non-root user. Compose adds a database health check, a private network and a persistent volume.
+- **Secrets**: the database password lives only in `.env`, which is excluded from Git and the Docker image.
+
+## How the results were checked
+
+Every result above was confirmed more than one way:
+
+- **Known-answer tests**: test data is placed at known distances (earthquakes 0, 10 and 30 km from Seattle; a magnetic edge exactly 1 km from a fault), so the right answer is known before the code runs.
+- **Edge cases**: missing depths, empty tables, and a fault strand that *crosses* an edge rather than following it.
+- **Proof that tests can fail**: the crossing-strand test was run against a deliberately wrong method and failed (3.93 km instead of about 1 km), so it really detects that mistake.
+- **Independent checks**: API results were compared with direct database queries.
+- **Artifact removal**: magnetic edges hugging the edge of the survey data were removed (5 of 23). The Seattle, Tacoma and Hood Canal matches were rechecked afterward and still held.
 
 ## Tests and CI
 
-22 pytest tests:
+44 pytest tests:
 
-- **Unit tests (15)**: USGS parsing, plus the API endpoints against a fake repository (GeoJSON shape, input validation, 404s).
-- **Integration tests (7)**: the real SQL against a real PostGIS database, using earthquakes placed at known distances from Seattle (0, 10 and 30 km, and Spokane) to check radius filtering, nearest-first order, true-kilometer distances, magnitude filtering and upserts. They run only when `TEST_DATABASE_URL` points to a test-only database.
+- **Unit tests (30)**: USGS parsing, fault and edge preparation, and every endpoint against a fake repository (GeoJSON shape, validation, 404s, 503s, CORS).
+- **Integration tests (14)**: the real SQL against a real PostGIS database. They run only when `TEST_DATABASE_URL` points to a test-only database.
 
-GitHub Actions runs Ruff (lint and format) and all 22 tests against a PostGIS service container on every push, and builds the Docker image.
+GitHub Actions runs Ruff (lint and format) and all 44 tests against a PostGIS service container on every push, and builds the Docker image.
 
 ## Develop
 
@@ -61,4 +101,7 @@ pytest
 
 ## Data
 
-Earthquake events from the USGS Earthquake Hazards Program (FDSN event service), Washington bounding box.
+- Earthquakes: USGS Earthquake Hazards Program (FDSN event service), Washington bounding box, last 30 days.
+- Faults: USGS Quaternary Fault and Fold Database of the United States, clipped to Washington.
+- Magnetic edges: derived from a 1973 Puget Sound aeromagnetic survey in [puget-aeromag](https://github.com/shaerlimtiaco/puget-aeromag).
+- Reference: Blakely, R.J., Wells, R.E., Weaver, C.S., and Johnson, S.Y., 2002, Location, structure, and seismicity of the Seattle fault zone, Washington: Evidence from aeromagnetic anomalies, geologic mapping, and seismic-reflection data: GSA Bulletin, v. 114, p. 169–177, https://doi.org/10.1130/0016-7606(2002)114<0169:LSASOT>2.0.CO;2
