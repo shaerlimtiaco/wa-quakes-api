@@ -1,0 +1,69 @@
+"""quakes-load: create the table and load USGS earthquakes into PostGIS.
+
+Examples:
+    quakes-load                      # last 30 days from USGS
+    quakes-load --days 90
+    quakes-load --file archive/usgs_20261201.geojson.gz
+"""
+
+import argparse
+import os
+import sys
+from pathlib import Path
+
+import psycopg
+from dotenv import load_dotenv
+
+from quakes_api.usgs import fetch_washington, parse_features, read_file
+
+SCHEMA = Path(__file__).resolve().parents[2] / "sql" / "001_earthquakes.sql"
+
+UPSERT = """
+INSERT INTO earthquakes (id, magnitude, place, occurred_at, depth_km, url, geom)
+VALUES (%(id)s, %(magnitude)s, %(place)s, %(occurred_at)s, %(depth_km)s, %(url)s,
+        ST_SetSRID(ST_MakePoint(%(lon)s, %(lat)s), 4326)::geography)
+ON CONFLICT (id) DO UPDATE SET
+    magnitude = EXCLUDED.magnitude, place = EXCLUDED.place,
+    occurred_at = EXCLUDED.occurred_at, depth_km = EXCLUDED.depth_km,
+    url = EXCLUDED.url, geom = EXCLUDED.geom, loaded_at = now()
+"""
+
+
+def database_url():
+    load_dotenv()
+    url = os.getenv("DATABASE_URL")
+    if not url:
+        sys.exit("Error: DATABASE_URL is not set. Copy .env.example to .env and fill it in.")
+    return url
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(prog="quakes-load", description=__doc__.splitlines()[0])
+    parser.add_argument("--days", type=int, default=30, help="days of data to fetch (default 30)")
+    parser.add_argument("--file", help="load a saved .geojson or .geojson.gz file instead")
+    args = parser.parse_args(argv)
+
+    geojson = read_file(args.file) if args.file else fetch_washington(days=args.days)
+    rows = parse_features(geojson)
+    source = args.file or f"USGS, last {args.days} days"
+    print(f"Source: {source}")
+    print(f"Features in source: {len(geojson.get('features', []))}  |  valid rows: {len(rows)}")
+
+    with psycopg.connect(database_url()) as conn:
+        conn.execute(SCHEMA.read_text())
+        with conn.cursor() as cur:
+            cur.executemany(UPSERT, rows)
+        ids = [r["id"] for r in rows]
+        loaded = conn.execute(
+            "SELECT count(*) FROM earthquakes WHERE id = ANY(%s)", (ids,)
+        ).fetchone()[0]
+        total = conn.execute("SELECT count(*) FROM earthquakes").fetchone()[0]
+
+    status = "MATCH" if loaded == len(rows) else "MISMATCH"
+    print(f"Rows from this load now in table: {loaded}  ({status})")
+    print(f"Table total: {total}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
