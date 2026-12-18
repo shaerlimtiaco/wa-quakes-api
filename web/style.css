@@ -105,3 +105,11 @@ footer {
   border-top: 2.5px solid rgba(130, 60, 20, 0.9);
   vertical-align: middle;
 }
+
+.legend .edge {
+  display: inline-block;
+  width: 18px;
+  height: 0;
+  border-top: 4px solid rgba(124, 58, 237, 0.85);
+  vertical-align: middle;
+}

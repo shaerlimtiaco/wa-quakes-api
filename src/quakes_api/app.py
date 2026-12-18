@@ -113,3 +113,24 @@ def faults_near(
         "count": len(features),
         "features": features,
     }
+
+
+@app.get("/magnetic-edges")
+def magnetic_edges(repo: RepoDep):
+    """Strong magnetic edges from the 1973 aeromagnetic survey, each compared with the
+    nearest mapped fault (closest approach and average distance along the edge)."""
+    features = []
+    for row in repo.magnetic_edges():
+        props = {k: v for k, v in row.items() if k != "geometry"}
+        for key in ("min_km", "avg_km"):
+            if props.get(key) is not None:
+                props[key] = round(props[key], 2)
+        features.append(
+            {
+                "type": "Feature",
+                "id": row["edge_id"],
+                "geometry": row["geometry"],
+                "properties": props,
+            }
+        )
+    return {"type": "FeatureCollection", "count": len(features), "features": features}

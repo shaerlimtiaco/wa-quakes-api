@@ -11,6 +11,8 @@ from datetime import UTC, datetime
 import psycopg
 import pytest
 
+from quakes_api.edges import INSERT as EDGE_INSERT
+from quakes_api.edges import parse_edges
 from quakes_api.faults import INSERT as FAULT_INSERT
 from quakes_api.load import ensure_schema, upsert_rows
 from quakes_api.repo import Repo
@@ -112,3 +114,42 @@ def test_faults_near_measures_distance_to_the_line(repo):
     assert near[0]["distance_km"] == pytest.approx(5.0, abs=0.1)
     assert near[0]["geometry"]["type"] == "MultiLineString"
     assert repo.faults_near(*SEATTLE, km=3) == []
+
+
+def test_magnetic_edge_compared_with_nearest_fault(repo):
+    # A fault along latitude 47.653, and a magnetic edge running parallel to it
+    # 1 km farther north (0.009 degrees of latitude), from lon -122.5 to -122.3.
+    fault = {
+        "fault_id": "t1",
+        "fault_name": "Test fault",
+        "section_name": None,
+        "location": "Washington",
+        "line_type": "Inferred",
+        "age": None,
+        "slip_rate": None,
+        "slip_sense": None,
+        "fault_class": "A",
+        "fault_url": None,
+        "wkt": "LINESTRING(-122.6 47.653, -122.0 47.653)",
+    }
+    edge_geojson = {
+        "features": [
+            {
+                "properties": {"edge_id": 1, "length_km": 15.0, "mean_gradient_nT_per_km": 200.0},
+                "geometry": {
+                    "type": "LineString",
+                    "coordinates": [[-122.5, 47.662], [-122.3, 47.662]],
+                },
+            }
+        ]
+    }
+    with psycopg.connect(TEST_URL) as conn:
+        conn.execute("TRUNCATE faults RESTART IDENTITY")
+        conn.execute("TRUNCATE magnetic_edges")
+        conn.execute(FAULT_INSERT, fault)
+        for row in parse_edges(edge_geojson):
+            conn.execute(EDGE_INSERT, row)
+    (edge,) = repo.magnetic_edges()
+    assert edge["nearest_fault"] == "Test fault"
+    assert edge["min_km"] == pytest.approx(1.0, abs=0.05)
+    assert edge["avg_km"] == pytest.approx(1.0, abs=0.05)

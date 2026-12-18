@@ -41,6 +41,31 @@ LIMIT %(limit)s
 """
 
 
+# Each magnetic edge with its nearest mapped fault. "avg_km" measures how closely the
+# whole edge follows a fault: the average, over every point along the edge, of the
+# distance to the nearest fault. "min_km" is the single closest approach.
+EDGES_SQL = """
+SELECT e.edge_id, e.length_km, e.mean_gradient_nt_per_km, e.method,
+       ST_AsGeoJSON(e.geom)::json AS geometry,
+       nearest.fault_name AS nearest_fault,
+       nearest.min_km,
+       (SELECT avg(d.km) FROM (
+            SELECT (SELECT ST_Distance(f.geom, pt.geom::geography) / 1000
+                    FROM faults f
+                    ORDER BY f.geom <-> pt.geom::geography
+                    LIMIT 1) AS km
+            FROM ST_DumpPoints(e.geom::geometry) AS pt) AS d) AS avg_km
+FROM magnetic_edges e
+LEFT JOIN LATERAL (
+    SELECT f.fault_name, ST_Distance(f.geom, e.geom) / 1000 AS min_km
+    FROM faults f
+    ORDER BY f.geom <-> e.geom
+    LIMIT 1
+) AS nearest ON true
+ORDER BY e.edge_id
+"""
+
+
 class Repo:
     def __init__(self, url=None):
         load_dotenv()
@@ -66,3 +91,6 @@ class Repo:
     def faults_near(self, lat, lon, km, limit=200):
         params = {"lat": lat, "lon": lon, "meters": km * 1000, "limit": limit}
         return self._query(FAULTS_NEAR_SQL, params)
+
+    def magnetic_edges(self):
+        return self._query(EDGES_SQL)

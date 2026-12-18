@@ -12,12 +12,13 @@ require([
   "esri/geometry/Circle",
   "esri/geometry/Point",
 ], (Map, MapView, GraphicsLayer, Graphic, Circle, Point) => {
-  // Three layers, bottom to top: search circle, faults, earthquakes.
+  // Four layers, bottom to top: magnetic edges, search circle, faults, earthquakes.
+  const edgeLayer = new GraphicsLayer({ title: "Magnetic edges" });
   const searchLayer = new GraphicsLayer({ title: "Search area" });
   const faultLayer = new GraphicsLayer({ title: "Faults" });
   const quakeLayer = new GraphicsLayer({ title: "Earthquakes" });
 
-  const map = new Map({ basemap: "osm", layers: [searchLayer, faultLayer, quakeLayer] });
+  const map = new Map({ basemap: "osm", layers: [edgeLayer, searchLayer, faultLayer, quakeLayer] });
   const view = new MapView({
     container: "viewDiv",
     map,
@@ -55,7 +56,7 @@ require([
   // Clicking the map searches around that spot, unless you clicked an earthquake
   // (then its pop-up opens instead).
   view.on("click", async (event) => {
-    const hit = await view.hitTest(event, { include: [quakeLayer, faultLayer] });
+    const hit = await view.hitTest(event, { include: [quakeLayer, faultLayer, edgeLayer] });
     if (hit.results.length > 0) return;
     search(event.mapPoint.latitude, event.mapPoint.longitude);
   });
@@ -204,5 +205,42 @@ require([
     }
   }
 
+  // Magnetic edges from the 1973 aeromagnetic survey. Loaded once, shown all the time.
+  async function loadEdges() {
+    try {
+      const response = await fetch(`${API_URL}/magnetic-edges`);
+      if (!response.ok) return;
+      const edges = await response.json();
+      for (const f of edges.features) {
+        const p = f.properties;
+        edgeLayer.add(
+          new Graphic({
+            geometry: { type: "polyline", paths: [f.geometry.coordinates], spatialReference: { wkid: 4326 } },
+            symbol: { type: "simple-line", color: [124, 58, 237, 0.85], width: 4 },
+            attributes: {
+              ...p,
+              nearest_fault: p.nearest_fault ?? "none loaded",
+              min_km: p.min_km ?? "n/a",
+              avg_km: p.avg_km ?? "n/a",
+            },
+            popupTemplate: {
+              title: "Magnetic edge {edge_id}",
+              content:
+                "<b>Length:</b> {length_km} km<br>" +
+                "<b>Edge strength:</b> {mean_gradient_nt_per_km} nT/km<br>" +
+                "<b>Nearest mapped fault:</b> {nearest_fault}<br>" +
+                "<b>Closest approach:</b> {min_km} km<br>" +
+                "<b>Average distance along the edge:</b> {avg_km} km<br>" +
+                "<i>Traced from the 1973 USGS aeromagnetic survey (tilt angle = 0).</i>",
+            },
+          }),
+        );
+      }
+    } catch (err) {
+      // The map still works without this layer.
+    }
+  }
+
   checkHealth();
+  loadEdges();
 });

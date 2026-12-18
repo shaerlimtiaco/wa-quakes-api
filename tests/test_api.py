@@ -53,6 +53,23 @@ class FakeRepo:
     def faults_near(self, lat, lon, km, limit=200):
         return [{**FAULT, "distance_km": 4.567}]
 
+    def magnetic_edges(self):
+        return [
+            {
+                "edge_id": 6,
+                "length_km": 22.3,
+                "mean_gradient_nt_per_km": 235.0,
+                "method": "tilt",
+                "geometry": {
+                    "type": "LineString",
+                    "coordinates": [[-122.8, 47.59], [-122.6, 47.59]],
+                },
+                "nearest_fault": "Seattle fault zone",
+                "min_km": 0.1234,
+                "avg_km": 0.876,
+            }
+        ]
+
 
 @pytest.fixture
 def client_and_repo():
@@ -147,3 +164,14 @@ def test_faults_near_rejects_bad_radius(client_and_repo):
     client, _ = client_and_repo
     r = client.get("/faults/near", params={"lat": 47.6, "lon": -122.3, "km": 0})
     assert r.status_code == 422
+
+
+def test_magnetic_edges(client_and_repo):
+    client, _ = client_and_repo
+    body = client.get("/magnetic-edges").json()
+    assert body["count"] == 1
+    props = body["features"][0]["properties"]
+    assert props["nearest_fault"] == "Seattle fault zone"
+    assert props["min_km"] == 0.12
+    assert props["avg_km"] == 0.88
+    assert body["features"][0]["geometry"]["type"] == "LineString"
