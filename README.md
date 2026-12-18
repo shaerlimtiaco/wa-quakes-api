@@ -2,12 +2,13 @@
 
 [![ci](https://github.com/shaerlimtiaco/wa-quakes-api/actions/workflows/ci.yml/badge.svg)](https://github.com/shaerlimtiaco/wa-quakes-api/actions/workflows/ci.yml)
 
-A geospatial REST API and web map for Washington earthquakes, mapped faults and magnetic edges. Loaders bring three datasets into **PostGIS**, a **FastAPI** service answers spatial questions and returns **GeoJSON**, and a web map built with the **ArcGIS Maps SDK for JavaScript** displays the results. Everything runs in **Docker**.
+A geospatial REST API and web map for Washington earthquakes, mapped faults, magnetic edges and state highways. Loaders bring three datasets into **PostGIS**, a **FastAPI** service answers spatial questions and returns **GeoJSON**, and a web map built with the **ArcGIS Maps SDK for JavaScript** displays the results. Everything runs in **Docker**.
 
 ```
 USGS earthquakes ────────> quakes-load  ──┐
 USGS Quaternary faults ──> quakes-faults ─┼─> PostGIS <── FastAPI <── web map / any client
-1973 magnetic edges ─────> quakes-edges ──┘   (Neon)      (Render)    (GitHub Pages)
+1973 magnetic edges ─────> quakes-edges ──┤   (Neon)      (Render)    (GitHub Pages)
+WSDOT highway LRS ───────> quakes-highways┘
 ```
 
 **Live:** [web map](https://shaerlimtiaco.github.io/wa-quakes-api/) · [API documentation](https://wa-quakes-api.onrender.com/docs) · [earthquake stats](https://wa-quakes-api.onrender.com/earthquakes/stats)
@@ -38,6 +39,9 @@ This is a **validation, not a discovery**. USGS scientists used aeromagnetic dat
 | `GET /earthquakes/near?lat=&lon=&km=&min_mag=&limit=` | Earthquakes within `km` of a point, nearest first |
 | `GET /earthquakes/{id}` | One earthquake by its USGS id (404 if not found) |
 | `GET /faults/near?lat=&lon=&km=&limit=` | Mapped fault sections within `km` of a point, nearest first |
+| `GET /highways/locate?lat=&lon=&max_m=` | State routes near a point and the route measure (ARM) at that spot, closest first |
+| `GET /highways/point?route=&arm=` | The map location of a route and measure, e.g. `route=I-5&arm=165` |
+| `GET /highways` | Every mainline state route, simplified for drawing |
 | `GET /magnetic-edges` | Each magnetic edge with its nearest fault, closest approach and average distance |
 | `GET /docs` | Interactive API documentation |
 
@@ -53,6 +57,7 @@ docker compose up --build -d
 docker compose run --rm api quakes-load
 docker compose run --rm -v "%cd%\data:/data" api quakes-faults load /data/qfaults/SHP/Qfaults_US_Database.shp
 docker compose run --rm -v "%cd%\data:/data" api quakes-edges load /data/magnetic_edges.geojson
+docker compose run --rm api quakes-highways load
 ```
 
 Set `POSTGRES_PASSWORD` in `.env` before starting. The fault and edge files go in `data/`, which is kept out of Git. Then open http://127.0.0.1:8000/docs.
@@ -78,6 +83,15 @@ The database connection string is stored only in Render's environment settings, 
 
 After deploying, the online system was checked against the local one: the earthquake stats (166 events, largest M3.41, average depth 10.7 km), fault and edge counts (2,779 and 18), and the Seattle fault distances (0.85 and 0.44 km) matched in all three places: the local database, Neon and the live API.
 
+## Linear referencing
+
+Highways are located with WSDOT's State Route LRS, the same route system used in Esri Roads and Highways workflows. Each route keeps WSDOT's measures (M values) at every vertex, so the API answers both directions:
+
+- **Point → route and measure**: `ST_InterpolatePoint` reads the measure at the spot on the route closest to the point. Where two routes share a road, both come back.
+- **Route and measure → point**: `ST_LocateAlong` finds the spot on the map. A measure outside the route, or in a gap between route parts, gets a `404` that gives the route's valid range.
+
+The measures are **accumulated route miles (ARM)**, not posted mileposts (SRMP). My earlier [highway LRS project](https://github.com/shaerlimtiaco/wa-highway-lrs) found this from a constant offset between WSDOT's recorded mileposts and the located measures. Route IDs are stored as text (`005`, not `5`), and the API turns what people type (`5`, `I-5`, `SR 99`) into that form.
+
 ## How it's built
 
 - **PostGIS** `geography` columns, so distances are true kilometers on the Earth's surface, with **GIST spatial indexes**. Nearest-first searches use the `<->` operator.
@@ -92,19 +106,20 @@ After deploying, the online system was checked against the local one: the earthq
 Every result above was confirmed more than one way:
 
 - **Known-answer tests**: test data is placed at known distances (earthquakes 0, 10 and 30 km from Seattle; a magnetic edge exactly 1 km from a fault), so the right answer is known before the code runs.
-- **Edge cases**: missing depths, empty tables, and a fault strand that *crosses* an edge rather than following it.
-- **Proof that tests can fail**: the crossing-strand test was run against a deliberately wrong method and failed (3.93 km instead of about 1 km), so it really detects that mistake.
+- **Edge cases**: missing depths, empty tables, a fault strand that *crosses* an edge rather than following it, overlapping highway routes, gaps between route parts, and route IDs typed as numbers.
+- **Round trips**: a route measure turned into a point and back returns the same measure.
+- **Proof that tests can fail**: the crossing-strand test was run against a deliberately wrong method and failed (3.93 km instead of about 1 km). The highway tests failed when the measure was swapped for the fraction along the line (0.5 instead of 5.0), and when route IDs lost their leading zeros.
 - **Independent checks**: API results were compared with direct database queries, locally and after deployment.
 - **Artifact removal**: magnetic edges hugging the edge of the survey data were removed (5 of 23). The Seattle, Tacoma and Hood Canal matches were rechecked afterward and still held.
 
 ## Tests and CI
 
-44 pytest tests:
+70 pytest tests:
 
-- **Unit tests (30)**: USGS parsing, fault and edge preparation, and every endpoint against a fake repository (GeoJSON shape, validation, 404s, 503s, CORS).
-- **Integration tests (14)**: the real SQL against a real PostGIS database. They run only when `TEST_DATABASE_URL` points to a test-only database.
+- **Unit tests (47)**: USGS parsing, fault, edge and highway preparation (including paging through WSDOT's service), and every endpoint against a fake repository (GeoJSON shape, validation, 404s, 503s, CORS).
+- **Integration tests (23)**: the real SQL against a real PostGIS database. They run only when `TEST_DATABASE_URL` points to a test-only database.
 
-GitHub Actions runs Ruff (lint and format) and all 44 tests against a PostGIS service container on every push, and builds the Docker image. The map's wake-up and retry behavior was tested by simulating a slow server, a server that fails twice before answering, and a local API that isn't running.
+GitHub Actions runs Ruff (lint and format) and all 70 tests against a PostGIS service container on every push, and builds the Docker image. The map's wake-up and retry behavior was tested by simulating a slow server, a server that fails twice before answering, and a local API that isn't running.
 
 ## Develop
 
@@ -119,5 +134,6 @@ pytest
 
 - Earthquakes: USGS Earthquake Hazards Program (FDSN event service), Washington bounding box, last 30 days.
 - Faults: USGS Quaternary Fault and Fold Database of the United States, clipped to Washington.
+- State highways: [WSDOT State Route LRS](https://data.wsdot.wa.gov/arcgis/rest/services/Shared/LRSData/FeatureServer/0), mainline routes (3-character Route IDs).
 - Magnetic edges: derived from a 1973 Puget Sound aeromagnetic survey in [puget-aeromag](https://github.com/shaerlimtiaco/puget-aeromag).
 - Reference: Blakely, R.J., Wells, R.E., Weaver, C.S., and Johnson, S.Y., 2002, Location, structure, and seismicity of the Seattle fault zone, Washington: Evidence from aeromagnetic anomalies, geologic mapping, and seismic-reflection data: GSA Bulletin, v. 114, p. 169–177, https://doi.org/10.1130/0016-7606(2002)114<0169:LSASOT>2.0.CO;2

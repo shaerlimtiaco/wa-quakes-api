@@ -2,6 +2,7 @@
 
 import logging
 import os
+import re
 from contextlib import asynccontextmanager
 from datetime import UTC
 from functools import lru_cache
@@ -193,4 +194,97 @@ def magnetic_edges(repo: RepoDep):
                 "properties": props,
             }
         )
+    return {"type": "FeatureCollection", "count": len(features), "features": features}
+
+
+# ---------------------------------------------------------------------------
+# State highways: linear referencing on WSDOT's route system.
+# Measures are accumulated route miles (ARM), WSDOT's LRS measure. They can differ
+# from the posted milepost (SRMP) by a constant offset along a route.
+
+ROUTE_PATTERN = re.compile(r"^(?:I-?|SR-?|US-?)?\s*(\d{1,3})$", re.IGNORECASE)
+
+
+def normalize_route(text):
+    """'5', '005', 'I-5', 'SR 99', 'US 2' -> '005', '099', '002'. Route IDs are text."""
+    match = ROUTE_PATTERN.match(text.strip())
+    if not match:
+        raise HTTPException(422, f"Route '{text}' isn't a route number like 5, I-5, SR 99 or 410.")
+    return match.group(1).zfill(3)
+
+
+def route_label(route_id):
+    """'005' -> 'Route 5'. The interstate/US/state prefix isn't stored, so stay neutral."""
+    return f"Route {int(route_id)}"
+
+
+@app.get("/highways/locate")
+def locate_highway(
+    repo: RepoDep,
+    lat: Annotated[float, Query(ge=-90, le=90, description="Latitude of the point")],
+    lon: Annotated[float, Query(ge=-180, le=180, description="Longitude of the point")],
+    max_m: Annotated[
+        float, Query(gt=0, le=5000, description="Farthest a route can be, in meters")
+    ] = 300,
+):
+    """Which state highway routes are near a point, and the route measure (ARM) there.
+
+    Returns every route within `max_m`, closest first. Where routes overlap,
+    more than one route comes back.
+    """
+    rows = repo.locate_highway(lat, lon, max_m)
+    matches = [
+        {
+            "route_id": r["route_id"],
+            "route": route_label(r["route_id"]),
+            "arm": round(r["arm"], 3),
+            "distance_m": round(r["distance_m"], 1),
+        }
+        for r in rows
+    ]
+    return {
+        "query": {"lat": lat, "lon": lon, "max_m": max_m},
+        "measure": "ARM (accumulated route miles)",
+        "count": len(matches),
+        "matches": matches,
+    }
+
+
+@app.get("/highways/point")
+def highway_point(
+    repo: RepoDep,
+    route: Annotated[str, Query(description="Route number, e.g. 5, I-5, SR 99, 410")],
+    arm: Annotated[float, Query(ge=0, description="Accumulated route mile (ARM)")],
+):
+    """The map location of a route measure: route + ARM -> a GeoJSON point."""
+    route_id = normalize_route(route)
+    found = repo.highway_point(route_id, arm)
+    if found is None:
+        span = repo.route_range(route_id)
+        if span is None:
+            raise HTTPException(404, f"No state route {route_id} is loaded.")
+        raise HTTPException(
+            404,
+            f"ARM {arm} isn't on route {route_id}. Its measures run from "
+            f"{span['start_arm']:.2f} to {span['end_arm']:.2f}.",
+        )
+    return {
+        "type": "Feature",
+        "geometry": {"type": "Point", "coordinates": [found["lon"], found["lat"]]},
+        "properties": {"route_id": route_id, "route": route_label(route_id), "arm": arm},
+    }
+
+
+@app.get("/highways")
+def highways(repo: RepoDep):
+    """Every mainline state route, simplified for drawing on a map."""
+    features = [
+        {
+            "type": "Feature",
+            "id": r["route_id"],
+            "geometry": r["geometry"],
+            "properties": {"route_id": r["route_id"], "route": route_label(r["route_id"])},
+        }
+        for r in repo.highway_routes()
+    ]
     return {"type": "FeatureCollection", "count": len(features), "features": features}

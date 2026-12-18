@@ -55,6 +55,25 @@ class FakeRepo:
     def faults_near(self, lat, lon, km, limit=200):
         return [{**FAULT, "distance_km": 4.567}]
 
+    def locate_highway(self, lat, lon, max_m):
+        self.last_locate = (lat, lon, max_m)
+        return [
+            {"route_id": "005", "arm": 165.43219, "distance_m": 12.345},
+            {"route_id": "090", "arm": 2.10001, "distance_m": 140.0},
+        ]
+
+    def highway_point(self, route_id, arm):
+        self.last_point = (route_id, arm)
+        if route_id == "005" and 0 <= arm <= 276.56:
+            return {"lon": -122.33, "lat": 47.61}
+        return None
+
+    def route_range(self, route_id):
+        return {"start_arm": 0.0, "end_arm": 276.56} if route_id == "005" else None
+
+    def highway_routes(self):
+        return [{"route_id": "005", "geometry": {"type": "MultiLineString", "coordinates": []}}]
+
     def stats(self):
         return {"total": 166, "largest_magnitude": 3.1, "average_depth_km": Decimal("14.8")}
 
@@ -228,3 +247,62 @@ def test_stats_is_not_mistaken_for_an_earthquake_id(client_and_repo):
     # looking for an earthquake whose id is "stats" (which would be a 404).
     client, _ = client_and_repo
     assert client.get("/earthquakes/stats").status_code == 200
+
+
+def test_locate_highway(client_and_repo):
+    client, fake = client_and_repo
+    r = client.get("/highways/locate", params={"lat": 47.61, "lon": -122.33})
+    assert r.status_code == 200
+    body = r.json()
+    assert fake.last_locate == (47.61, -122.33, 300)  # default search distance
+    assert body["measure"] == "ARM (accumulated route miles)"
+    assert body["matches"][0] == {
+        "route_id": "005",
+        "route": "Route 5",
+        "arm": 165.432,
+        "distance_m": 12.3,
+    }
+    assert body["count"] == 2
+
+
+def test_locate_rejects_a_huge_search_distance(client_and_repo):
+    client, _ = client_and_repo
+    r = client.get("/highways/locate", params={"lat": 47.6, "lon": -122.3, "max_m": 50000})
+    assert r.status_code == 422
+
+
+@pytest.mark.parametrize("typed", ["5", "005", "I-5", "i5", "SR 5", "US-5"])
+def test_route_numbers_are_normalized_to_text_ids(client_and_repo, typed):
+    # Route IDs are text with leading zeros. "5" as a number would never match "005".
+    client, fake = client_and_repo
+    r = client.get("/highways/point", params={"route": typed, "arm": 165.4})
+    assert r.status_code == 200
+    assert fake.last_point == ("005", 165.4)
+    assert r.json()["geometry"]["coordinates"] == [-122.33, 47.61]
+
+
+def test_point_rejects_a_route_that_isnt_a_number(client_and_repo):
+    client, _ = client_and_repo
+    r = client.get("/highways/point", params={"route": "Main St", "arm": 1})
+    assert r.status_code == 422
+
+
+def test_point_outside_the_route_says_the_valid_range(client_and_repo):
+    client, _ = client_and_repo
+    r = client.get("/highways/point", params={"route": "5", "arm": 300})
+    assert r.status_code == 404
+    assert "0.00 to 276.56" in r.json()["detail"]
+
+
+def test_point_on_an_unknown_route(client_and_repo):
+    client, _ = client_and_repo
+    r = client.get("/highways/point", params={"route": "999", "arm": 1})
+    assert r.status_code == 404
+    assert "No state route 999" in r.json()["detail"]
+
+
+def test_highways_layer(client_and_repo):
+    client, _ = client_and_repo
+    r = client.get("/highways")
+    assert r.status_code == 200
+    assert r.json()["features"][0]["properties"] == {"route_id": "005", "route": "Route 5"}

@@ -14,6 +14,8 @@ import pytest
 from quakes_api.edges import INSERT as EDGE_INSERT
 from quakes_api.edges import parse_edges
 from quakes_api.faults import INSERT as FAULT_INSERT
+from quakes_api.highways import INSERT as ROUTE_INSERT
+from quakes_api.highways import parse_routes
 from quakes_api.load import ensure_schema, upsert_rows
 from quakes_api.repo import Repo
 
@@ -244,3 +246,101 @@ def test_stats_on_an_empty_table(repo):
     assert s["total"] == 0
     assert s["largest_magnitude"] is None
     assert s["average_depth_km"] is None
+
+
+# ---------------------------------------------------------------------------
+# Highways. A made-up route 005 runs due east along latitude 47.5, from
+# longitude -122.40 (measure 0) to -122.30 (measure 10), so every 0.01 degree
+# of longitude is 1 mile of measure. Its exact middle is measure 5.0.
+
+
+def load_routes(features):
+    rows, _ = parse_routes({"features": features})
+    with psycopg.connect(TEST_URL) as conn:
+        ensure_schema(conn)
+        conn.execute("TRUNCATE highway_routes RESTART IDENTITY")
+        with conn.cursor() as cur:
+            cur.executemany(ROUTE_INSERT, rows)
+
+
+def route(route_id, *paths):
+    return {"attributes": {"RouteID": route_id}, "geometry": {"paths": list(paths)}}
+
+
+EAST = [[-122.40, 47.5, 0.0], [-122.35, 47.5, 5.0], [-122.30, 47.5, 10.0]]
+
+
+def test_locate_on_the_route(repo):
+    load_routes([route("005", EAST)])
+    (match,) = repo.locate_highway(47.5, -122.35, max_m=300)
+    assert match["route_id"] == "005"
+    assert match["arm"] == pytest.approx(5.0, abs=0.001)
+    assert match["distance_m"] == pytest.approx(0.0, abs=0.5)
+
+
+def test_locate_beside_the_route(repo):
+    # 0.0009 degrees north is about 100 m. The measure is the spot on the route
+    # straight across from the point, still 5.0.
+    load_routes([route("005", EAST)])
+    (match,) = repo.locate_highway(47.5009, -122.35, max_m=300)
+    assert match["arm"] == pytest.approx(5.0, abs=0.001)
+    assert match["distance_m"] == pytest.approx(100.0, abs=1.0)
+
+
+def test_locate_too_far_away_finds_nothing(repo):
+    load_routes([route("005", EAST)])
+    assert repo.locate_highway(47.6, -122.35, max_m=300) == []  # about 11 km north
+
+
+def test_overlapping_routes_both_come_back(repo):
+    # Where two routes share the same road (like I-5 and US 12 in places), both are real answers.
+    shared = [[-122.40, 47.5, 20.0], [-122.30, 47.5, 30.0]]
+    load_routes([route("005", EAST), route("012", shared)])
+    matches = repo.locate_highway(47.5, -122.35, max_m=300)
+    assert {m["route_id"]: round(m["arm"], 3) for m in matches} == {"005": 5.0, "012": 25.0}
+
+
+def test_point_at_a_measure(repo):
+    load_routes([route("005", EAST)])
+    found = repo.highway_point("005", 2.5)
+    assert found["lon"] == pytest.approx(-122.375, abs=1e-6)
+    assert found["lat"] == pytest.approx(47.5, abs=1e-6)
+
+
+def test_round_trip_point_then_locate(repo):
+    # Going from a measure to a point and back must return the same measure.
+    load_routes([route("005", EAST)])
+    found = repo.highway_point("005", 7.25)
+    (match,) = repo.locate_highway(found["lat"], found["lon"], max_m=50)
+    assert match["arm"] == pytest.approx(7.25, abs=0.001)
+
+
+def test_route_ids_are_text(repo):
+    # "5" is not "005". The API turns what people type into the stored text ID.
+    load_routes([route("005", EAST)])
+    assert repo.highway_point("5", 2.5) is None
+    assert repo.highway_point("005", 2.5) is not None
+
+
+def test_a_gap_between_route_parts(repo):
+    # Two parts with a gap between measures 4 and 6 (routes can be split, like
+    # where a highway shares another route's road for a stretch).
+    load_routes(
+        [
+            route(
+                "020",
+                [[-122.40, 47.5, 0.0], [-122.36, 47.5, 4.0]],
+                [[-122.34, 47.5, 6.0], [-122.30, 47.5, 10.0]],
+            )
+        ]
+    )
+    assert repo.highway_point("020", 5.0) is None  # in the gap
+    assert repo.highway_point("020", 8.0)["lon"] == pytest.approx(-122.32, abs=1e-6)
+    assert repo.route_range("020") == {"start_arm": 0.0, "end_arm": 10.0}
+
+
+def test_highways_layer_is_simplified_lines(repo):
+    load_routes([route("005", EAST), route("012", [[-122.4, 47.4, 0.0], [-122.3, 47.4, 9.0]])])
+    layer = repo.highway_routes()
+    assert [r["route_id"] for r in layer] == ["005", "012"]
+    assert layer[0]["geometry"]["type"] in ("MultiLineString", "LineString")

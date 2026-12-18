@@ -66,6 +66,60 @@ ORDER BY e.edge_id
 """
 
 
+# Linear referencing: which state highway is near a point, and at what route measure?
+# Step 1 shortlists the 20 nearest route parts by bounding box (fast, uses the index).
+# Step 2 measures true distance in meters, keeps parts within the limit, and gives one
+# answer per route (the closest part), so a spot where two routes overlap returns both.
+LOCATE_SQL = """
+WITH p AS (SELECT ST_SetSRID(ST_MakePoint(%(lon)s, %(lat)s), 4326) AS pt),
+candidates AS (
+    SELECT h.route_id, h.geom
+    FROM highway_routes h, p
+    ORDER BY h.geom <-> p.pt
+    LIMIT 20
+),
+measured AS (
+    SELECT c.route_id,
+           ST_InterpolatePoint(c.geom, p.pt) AS arm,
+           ST_Distance(ST_Force2D(c.geom)::geography, p.pt::geography) AS distance_m
+    FROM candidates c, p
+)
+SELECT DISTINCT ON (route_id) route_id, arm, distance_m
+FROM measured
+WHERE distance_m <= %(max_m)s
+ORDER BY route_id, distance_m
+"""
+
+# The reverse: given a route and a measure, where is it on the map?
+POINT_SQL = """
+SELECT ST_X(pt) AS lon, ST_Y(pt) AS lat
+FROM (
+    SELECT ST_GeometryN(ST_LocateAlong(geom, %(arm)s), 1) AS pt
+    FROM highway_routes
+    WHERE route_id = %(route_id)s
+      AND %(arm)s BETWEEN least(ST_M(ST_StartPoint(geom)), ST_M(ST_EndPoint(geom)))
+                      AND greatest(ST_M(ST_StartPoint(geom)), ST_M(ST_EndPoint(geom)))
+) found
+WHERE pt IS NOT NULL
+LIMIT 1
+"""
+
+ROUTE_RANGE_SQL = """
+SELECT min(least(ST_M(ST_StartPoint(geom)), ST_M(ST_EndPoint(geom)))) AS start_arm,
+       max(greatest(ST_M(ST_StartPoint(geom)), ST_M(ST_EndPoint(geom)))) AS end_arm
+FROM highway_routes WHERE route_id = %(route_id)s
+"""
+
+# All routes, simplified for drawing on a map (about 100 m detail, no measures).
+ROUTES_SQL = """
+SELECT route_id,
+       ST_AsGeoJSON(ST_Simplify(ST_Collect(ST_Force2D(geom)), 0.001), 5)::json AS geometry
+FROM highway_routes
+GROUP BY route_id
+ORDER BY route_id
+"""
+
+
 class Repo:
     def __init__(self, url=None):
         load_dotenv()
@@ -103,3 +157,18 @@ class Repo:
         FROM earthquakes
         """
         return self._query(sql)[0]
+
+    def locate_highway(self, lat, lon, max_m):
+        rows = self._query(LOCATE_SQL, {"lat": lat, "lon": lon, "max_m": max_m})
+        return sorted(rows, key=lambda r: r["distance_m"])
+
+    def highway_point(self, route_id, arm):
+        rows = self._query(POINT_SQL, {"route_id": route_id, "arm": arm})
+        return rows[0] if rows else None
+
+    def route_range(self, route_id):
+        row = self._query(ROUTE_RANGE_SQL, {"route_id": route_id})[0]
+        return None if row["start_arm"] is None else row
+
+    def highway_routes(self):
+        return self._query(ROUTES_SQL)

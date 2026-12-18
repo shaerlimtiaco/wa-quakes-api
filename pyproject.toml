@@ -16,6 +16,7 @@ dev = ["pytest", "ruff", "httpx"]
 quakes-load = "quakes_api.load:main"
 quakes-faults = "quakes_api.faults:main"
 quakes-edges = "quakes_api.edges:main"
+quakes-highways = "quakes_api.highways:main"
 
 [tool.setuptools.package-data]
 quakes_api = ["sql/*.sql"]

@@ -13,13 +13,16 @@ require([
   "esri/geometry/Circle",
   "esri/geometry/Point",
 ], (Map, MapView, GraphicsLayer, Graphic, Circle, Point) => {
-  // Four layers, bottom to top: magnetic edges, search circle, faults, earthquakes.
+  // Layers, bottom to top: highways, magnetic edges, search circle, faults,
+  // earthquakes, and the marker for a route + ARM lookup.
+  const highwayLayer = new GraphicsLayer({ title: "State highways" });
+  const markerLayer = new GraphicsLayer({ title: "Highway location" });
   const edgeLayer = new GraphicsLayer({ title: "Magnetic edges" });
   const searchLayer = new GraphicsLayer({ title: "Search area" });
   const faultLayer = new GraphicsLayer({ title: "Faults" });
   const quakeLayer = new GraphicsLayer({ title: "Earthquakes" });
 
-  const map = new Map({ basemap: "osm", layers: [edgeLayer, searchLayer, faultLayer, quakeLayer] });
+  const map = new Map({ basemap: "osm", layers: [highwayLayer, edgeLayer, searchLayer, faultLayer, quakeLayer, markerLayer] });
   const view = new MapView({
     container: "viewDiv",
     map,
@@ -84,7 +87,7 @@ require([
   // Clicking the map searches around that spot, unless you clicked an earthquake
   // (then its pop-up opens instead).
   view.on("click", async (event) => {
-    const hit = await view.hitTest(event, { include: [quakeLayer, faultLayer, edgeLayer] });
+    const hit = await view.hitTest(event, { include: [quakeLayer, faultLayer, edgeLayer, markerLayer] });
     if (hit.results.length > 0) return;
     search(event.mapPoint.latitude, event.mapPoint.longitude);
   });
@@ -97,6 +100,8 @@ require([
 
     setStatus("Searching…");
     const faultParams = new URLSearchParams({ lat: lat.toFixed(5), lon: lon.toFixed(5), km });
+    // The nearest state highway is a bonus: if it fails, the search still works.
+    const highwayPromise = nearestHighway(lat, lon);
     let data;
     let faults;
     try {
@@ -119,9 +124,11 @@ require([
     const graphics = drawQuakes(data.features);
     listResults(graphics);
     const magText = minMag ? ` at magnitude ${minMag}+` : "";
+    const highway = await highwayPromise;
     setStatus(
       `${data.count} earthquake${data.count === 1 ? "" : "s"}${magText} and ` +
-        `${faults.count} fault section${faults.count === 1 ? "" : "s"} within ${km} km.`,
+        `${faults.count} fault section${faults.count === 1 ? "" : "s"} within ${km} km.` +
+        (highway ? ` ${highway}` : ""),
     );
   }
 
@@ -233,6 +240,72 @@ require([
     }
   }
 
+  // The nearest state highway to a clicked spot, as a sentence (or null).
+  async function nearestHighway(lat, lon) {
+    try {
+      const params = new URLSearchParams({ lat: lat.toFixed(5), lon: lon.toFixed(5), max_m: 500 });
+      const response = await fetch(`${API_URL}/highways/locate?${params}`);
+      if (!response.ok) return null;
+      const body = await response.json();
+      if (body.count === 0) return "No state highway within 500 m of where you clicked.";
+      const parts = body.matches.map((m) => `${m.route} at ARM ${m.arm.toFixed(2)} (${Math.round(m.distance_m)} m away)`);
+      return `Nearest state highway: ${parts.join("; ")}.`;
+    } catch (err) {
+      return null;
+    }
+  }
+
+  // Route + ARM -> a marker on the map.
+  document.getElementById("armForm").addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const route = document.getElementById("routeInput").value;
+    const arm = document.getElementById("armInput").value;
+    const params = new URLSearchParams({ route, arm });
+    try {
+      const response = await fetch(`${API_URL}/highways/point?${params}`);
+      if (!response.ok) throw new Error(await errorText(response, "Highway lookup"));
+      const found = await response.json();
+      const [lon, lat] = found.geometry.coordinates;
+      const p = found.properties;
+      const marker = new Graphic({
+        geometry: { type: "point", longitude: lon, latitude: lat },
+        symbol: { type: "simple-marker", style: "diamond", size: 14, color: [37, 99, 235], outline: { color: "white", width: 1.5 } },
+        attributes: { route: p.route, arm: Number(p.arm).toFixed(2), lat: lat.toFixed(5), lon: lon.toFixed(5) },
+        popupTemplate: {
+          title: "{route}, ARM {arm}",
+          content: "<b>Location:</b> {lat}, {lon}<br><i>ARM is WSDOT's accumulated route mile, not the posted milepost.</i>",
+        },
+      });
+      markerLayer.removeAll();
+      markerLayer.add(marker);
+      await view.goTo({ target: marker, zoom: 13 });
+      view.openPopup({ features: [marker], location: marker.geometry });
+      setStatus(`${p.route} at ARM ${Number(p.arm).toFixed(2)}.`);
+    } catch (err) {
+      setStatus(err.message, true);
+    }
+  });
+
+  // State highway routes from WSDOT. Loaded once, shown all the time.
+  async function loadHighways() {
+    try {
+      const response = await fetch(`${API_URL}/highways`);
+      if (!response.ok) return;
+      const routes = await response.json();
+      for (const f of routes.features) {
+        const paths = f.geometry.type === "LineString" ? [f.geometry.coordinates] : f.geometry.coordinates;
+        highwayLayer.add(
+          new Graphic({
+            geometry: { type: "polyline", paths, spatialReference: { wkid: 4326 } },
+            symbol: { type: "simple-line", color: [37, 99, 235, 0.55], width: 2 },
+          }),
+        );
+      }
+    } catch (err) {
+      // The map still works without this layer.
+    }
+  }
+
   // Magnetic edges from the 1973 aeromagnetic survey. Loaded once, shown all the time.
   async function loadEdges() {
     try {
@@ -271,6 +344,9 @@ require([
 
   // Load the magnetic edges only once the API is awake.
   checkHealth().then((ok) => {
-    if (ok) loadEdges();
+    if (ok) {
+      loadEdges();
+      loadHighways();
+    }
   });
 });
