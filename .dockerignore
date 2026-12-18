@@ -1,0 +1,8 @@
+# Never copy these into the image
+.env
+.git
+tests
+__pycache__/
+*.egg-info/
+.pytest_cache/
+.ruff_cache/

@@ -16,7 +16,8 @@ from dotenv import load_dotenv
 
 from quakes_api.usgs import fetch_washington, parse_features, read_file
 
-SCHEMA = Path(__file__).resolve().parents[2] / "sql" / "001_earthquakes.sql"
+# The SQL file ships inside the package, so it is found wherever the package is installed.
+SCHEMA = Path(__file__).resolve().parent / "sql" / "001_earthquakes.sql"
 
 UPSERT = """
 INSERT INTO earthquakes (id, magnitude, place, occurred_at, depth_km, url, geom)
