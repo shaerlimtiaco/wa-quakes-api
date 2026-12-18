@@ -1,6 +1,7 @@
 """API tests. They use a fake repository, so no database is needed."""
 
 from datetime import UTC, datetime
+from decimal import Decimal
 
 import psycopg
 import pytest
@@ -53,6 +54,9 @@ class FakeRepo:
 
     def faults_near(self, lat, lon, km, limit=200):
         return [{**FAULT, "distance_km": 4.567}]
+
+    def stats(self):
+        return {"total": 166, "largest_magnitude": 3.1, "average_depth_km": Decimal("14.8")}
 
     def magnetic_edges(self):
         return [
@@ -210,3 +214,17 @@ def test_database_problems_become_clear_503s(error, message):
         assert r.headers["access-control-allow-origin"] == "http://localhost:5500"
     finally:
         app.dependency_overrides.clear()
+
+
+def test_stats(client_and_repo):
+    client, _ = client_and_repo
+    r = client.get("/earthquakes/stats")
+    assert r.status_code == 200
+    assert r.json() == {"total": 166, "largest_magnitude": 3.1, "average_depth_km": 14.8}
+
+
+def test_stats_is_not_mistaken_for_an_earthquake_id(client_and_repo):
+    # "/earthquakes/stats" must reach the stats endpoint, not "/earthquakes/{quake_id}"
+    # looking for an earthquake whose id is "stats" (which would be a 404).
+    client, _ = client_and_repo
+    assert client.get("/earthquakes/stats").status_code == 200

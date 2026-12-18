@@ -108,6 +108,18 @@ def health(repo: RepoDep):
     return {"status": "ok", "earthquakes": repo.count()}
 
 
+@app.get("/earthquakes/stats")
+def earthquake_stats(repo: RepoDep):
+    """How many earthquakes are loaded, the largest magnitude, and the average depth."""
+    s = repo.stats()
+    avg = s["average_depth_km"]
+    return {
+        "total": s["total"],
+        "largest_magnitude": s["largest_magnitude"],
+        "average_depth_km": float(avg) if avg is not None else None,
+    }
+
+
 @app.get("/earthquakes/near")
 def earthquakes_near(
     repo: RepoDep,

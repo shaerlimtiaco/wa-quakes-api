@@ -94,3 +94,12 @@ class Repo:
 
     def magnetic_edges(self):
         return self._query(EDGES_SQL)
+
+    def stats(self):
+        sql = """
+        SELECT count(*)                          AS total,
+               max(magnitude)                    AS largest_magnitude,
+               round(avg(depth_km)::numeric, 1)  AS average_depth_km
+        FROM earthquakes
+        """
+        return self._query(sql)[0]

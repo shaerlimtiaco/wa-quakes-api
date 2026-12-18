@@ -172,3 +172,32 @@ def test_startup_creates_missing_tables(repo, monkeypatch):
         assert r.json()["count"] == 0  # empty, not a crash
     finally:
         app_module.get_repo.cache_clear()
+
+
+def test_stats_known_answers(repo):
+    # The four test quakes have magnitudes 2.5, 0.5, 1.8, 3.0 and every depth is 10.0 km.
+    s = repo.stats()
+    assert s["total"] == 4
+    assert s["largest_magnitude"] == 3.0
+    assert float(s["average_depth_km"]) == 10.0
+
+
+def test_stats_skips_missing_depths(repo):
+    # Add a quake with NO depth. It counts toward the total, but the average
+    # must ignore it (an average of 10, 10, 10, 10 is still 10, not 8).
+    no_depth = row("no_depth", 47.0, -122.0, mag=1.0)
+    no_depth["depth_km"] = None
+    with psycopg.connect(TEST_URL) as conn:
+        upsert_rows(conn, [no_depth])
+    s = repo.stats()
+    assert s["total"] == 5
+    assert float(s["average_depth_km"]) == 10.0
+
+
+def test_stats_on_an_empty_table(repo):
+    with psycopg.connect(TEST_URL) as conn:
+        conn.execute("TRUNCATE earthquakes")
+    s = repo.stats()
+    assert s["total"] == 0
+    assert s["largest_magnitude"] is None
+    assert s["average_depth_km"] is None
