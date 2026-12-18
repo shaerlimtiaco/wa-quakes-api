@@ -1,8 +1,9 @@
 // Puget Sound Hazards Explorer: the front end.
 // It calls the wa-quakes-api back end and draws the results on an ArcGIS map.
 
-// Where the API lives. While developing, that's your own computer.
-const API_URL = "http://127.0.0.1:8000";
+// Where the API lives: your own computer while developing, Render once published.
+const LOCAL = ["localhost", "127.0.0.1"].includes(window.location.hostname);
+const API_URL = LOCAL ? "http://127.0.0.1:8000" : "https://wa-quakes-api.onrender.com";
 
 require([
   "esri/Map",
@@ -53,14 +54,30 @@ require([
     statusEl.classList.toggle("error", isError);
   }
 
-  // On start-up, check that the API is reachable.
+  // On start-up, check that the API is reachable. The free online server sleeps when
+  // nobody has used it for a while, so the first request can take up to a minute.
+  // If it's slow, say so instead of leaving the visitor wondering, and retry if it fails.
   async function checkHealth() {
+    const slowTimer = setTimeout(() => {
+      setStatus("Waking up the server (free hosting sleeps when idle). This can take up to a minute…");
+    }, 3000);
     try {
-      const response = await fetch(`${API_URL}/health`);
-      const health = await response.json();
-      setStatus(`API connected: ${health.earthquakes} earthquakes loaded. Click the map to search.`);
-    } catch (err) {
-      setStatus(`Can't reach the API at ${API_URL}. Is it running? (docker compose up -d)`, true);
+      for (let attempt = 1; attempt <= 4; attempt++) {
+        try {
+          const response = await fetch(`${API_URL}/health`);
+          if (!response.ok) throw new Error(`health returned ${response.status}`);
+          const health = await response.json();
+          setStatus(`API connected: ${health.earthquakes} earthquakes loaded. Click the map to search.`);
+          return true;
+        } catch (err) {
+          if (attempt < 4) await new Promise((resolve) => setTimeout(resolve, 5000));
+        }
+      }
+      const hint = LOCAL ? " Is it running? (docker compose up -d)" : " Please try again in a minute.";
+      setStatus(`Can't reach the API at ${API_URL}.${hint}`, true);
+      return false;
+    } finally {
+      clearTimeout(slowTimer);
     }
   }
 
@@ -252,6 +269,8 @@ require([
     }
   }
 
-  checkHealth();
-  loadEdges();
+  // Load the magnetic edges only once the API is awake.
+  checkHealth().then((ok) => {
+    if (ok) loadEdges();
+  });
 });
