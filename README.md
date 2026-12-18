@@ -7,8 +7,12 @@ A geospatial REST API and web map for Washington earthquakes, mapped faults and 
 ```
 USGS earthquakes ────────> quakes-load  ──┐
 USGS Quaternary faults ──> quakes-faults ─┼─> PostGIS <── FastAPI <── web map / any client
-1973 magnetic edges ─────> quakes-edges ──┘   (Docker)    (Docker)
+1973 magnetic edges ─────> quakes-edges ──┘   (Neon)      (Render)    (GitHub Pages)
 ```
+
+**Live:** [web map](https://shaerlimtiaco.github.io/wa-quakes-api/) · [API documentation](https://wa-quakes-api.onrender.com/docs) · [earthquake stats](https://wa-quakes-api.onrender.com/earthquakes/stats)
+
+The API runs on a free server that sleeps when idle, so the first visit can take up to a minute while it wakes up. The map says so while it waits.
 
 The magnetic edges come from my companion project, [puget-aeromag](https://github.com/shaerlimtiaco/puget-aeromag), which processes a 1973 aeromagnetic survey of Puget Sound.
 
@@ -62,6 +66,18 @@ python -m http.server 5500
 
 Click anywhere on the map to see nearby earthquakes and faults.
 
+## Deployment
+
+| Piece | Where it runs | How it updates |
+|---|---|---|
+| PostGIS database | Neon (serverless Postgres, US West) | Loaders run against it; each reports `MATCH` or `MISMATCH` |
+| FastAPI service | Render, built from the same Dockerfile used locally | Redeploys on every push to `main`; health check on `/health` |
+| Web map | GitHub Pages | The `pages` workflow publishes `web/` when it changes |
+
+The database connection string is stored only in Render's environment settings, never in the repository. The web map picks its API automatically: the local one on `localhost`, the Render one when published. If the API is asleep, it shows a "waking up" message and retries before reporting an error.
+
+After deploying, the online system was checked against the local one: the earthquake stats (166 events, largest M3.41, average depth 10.7 km), fault and edge counts (2,779 and 18), and the Seattle fault distances (0.85 and 0.44 km) matched in all three places: the local database, Neon and the live API.
+
 ## How it's built
 
 - **PostGIS** `geography` columns, so distances are true kilometers on the Earth's surface, with **GIST spatial indexes**. Nearest-first searches use the `<->` operator.
@@ -78,7 +94,7 @@ Every result above was confirmed more than one way:
 - **Known-answer tests**: test data is placed at known distances (earthquakes 0, 10 and 30 km from Seattle; a magnetic edge exactly 1 km from a fault), so the right answer is known before the code runs.
 - **Edge cases**: missing depths, empty tables, and a fault strand that *crosses* an edge rather than following it.
 - **Proof that tests can fail**: the crossing-strand test was run against a deliberately wrong method and failed (3.93 km instead of about 1 km), so it really detects that mistake.
-- **Independent checks**: API results were compared with direct database queries.
+- **Independent checks**: API results were compared with direct database queries, locally and after deployment.
 - **Artifact removal**: magnetic edges hugging the edge of the survey data were removed (5 of 23). The Seattle, Tacoma and Hood Canal matches were rechecked afterward and still held.
 
 ## Tests and CI
@@ -88,7 +104,7 @@ Every result above was confirmed more than one way:
 - **Unit tests (30)**: USGS parsing, fault and edge preparation, and every endpoint against a fake repository (GeoJSON shape, validation, 404s, 503s, CORS).
 - **Integration tests (14)**: the real SQL against a real PostGIS database. They run only when `TEST_DATABASE_URL` points to a test-only database.
 
-GitHub Actions runs Ruff (lint and format) and all 44 tests against a PostGIS service container on every push, and builds the Docker image.
+GitHub Actions runs Ruff (lint and format) and all 44 tests against a PostGIS service container on every push, and builds the Docker image. The map's wake-up and retry behavior was tested by simulating a slow server, a server that fails twice before answering, and a local API that isn't running.
 
 ## Develop
 
