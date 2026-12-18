@@ -19,6 +19,21 @@ QUAKE = {
 }
 
 
+FAULT = {
+    "id": 1,
+    "fault_id": "570",
+    "fault_name": "Seattle fault zone",
+    "section_name": None,
+    "line_type": "Well constrained",
+    "age": "<15,000",
+    "slip_rate": "Between 0.2 and 1.0 mm/yr",
+    "slip_sense": "Thrust",
+    "fault_class": "A",
+    "fault_url": "https://earthquake.usgs.gov/",
+    "geometry": {"type": "MultiLineString", "coordinates": [[[-122.6, 47.58], [-122.2, 47.57]]]},
+}
+
+
 class FakeRepo:
     """Stands in for the database and remembers what it was asked."""
 
@@ -34,6 +49,9 @@ class FakeRepo:
 
     def get(self, quake_id):
         return QUAKE if quake_id == "uw123" else None
+
+    def faults_near(self, lat, lon, km, limit=200):
+        return [{**FAULT, "distance_km": 4.567}]
 
 
 @pytest.fixture
@@ -110,3 +128,22 @@ def test_cors_blocks_unknown_sites(client_and_repo):
     client, _ = client_and_repo
     r = client.get("/health", headers={"Origin": "https://some-other-site.example"})
     assert "access-control-allow-origin" not in r.headers
+
+
+def test_faults_near_returns_geojson_lines(client_and_repo):
+    client, _ = client_and_repo
+    r = client.get("/faults/near", params={"lat": 47.608, "lon": -122.335, "km": 10})
+    body = r.json()
+    assert r.status_code == 200
+    assert body["count"] == 1
+    feat = body["features"][0]
+    assert feat["geometry"]["type"] == "MultiLineString"
+    assert feat["properties"]["fault_name"] == "Seattle fault zone"
+    assert feat["properties"]["distance_km"] == 4.57
+    assert "geometry" not in feat["properties"]
+
+
+def test_faults_near_rejects_bad_radius(client_and_repo):
+    client, _ = client_and_repo
+    r = client.get("/faults/near", params={"lat": 47.6, "lon": -122.3, "km": 0})
+    assert r.status_code == 422

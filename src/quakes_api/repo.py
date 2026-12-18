@@ -28,6 +28,19 @@ FROM earthquakes WHERE id = %(id)s
 """
 
 
+FAULTS_NEAR_SQL = """
+WITH p AS (SELECT ST_MakePoint(%(lon)s, %(lat)s)::geography AS pt)
+SELECT f.id, f.fault_id, f.fault_name, f.section_name, f.line_type, f.age, f.slip_rate,
+       f.slip_sense, f.fault_class, f.fault_url,
+       ST_AsGeoJSON(f.geom)::json AS geometry,
+       ST_Distance(f.geom, p.pt) / 1000 AS distance_km
+FROM faults f, p
+WHERE ST_DWithin(f.geom, p.pt, %(meters)s)
+ORDER BY distance_km
+LIMIT %(limit)s
+"""
+
+
 class Repo:
     def __init__(self, url=None):
         load_dotenv()
@@ -49,3 +62,7 @@ class Repo:
     def get(self, quake_id):
         rows = self._query(ONE_SQL, {"id": quake_id})
         return rows[0] if rows else None
+
+    def faults_near(self, lat, lon, km, limit=200):
+        params = {"lat": lat, "lon": lon, "meters": km * 1000, "limit": limit}
+        return self._query(FAULTS_NEAR_SQL, params)

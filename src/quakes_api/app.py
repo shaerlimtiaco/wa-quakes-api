@@ -88,3 +88,28 @@ def earthquake(repo: RepoDep, quake_id: str):
     if row is None:
         raise HTTPException(status_code=404, detail=f"No earthquake with id {quake_id}")
     return to_feature(row)
+
+
+@app.get("/faults/near")
+def faults_near(
+    repo: RepoDep,
+    lat: Annotated[float, Query(ge=-90, le=90, description="Latitude of the search point")],
+    lon: Annotated[float, Query(ge=-180, le=180, description="Longitude of the search point")],
+    km: Annotated[float, Query(gt=0, le=500, description="Search radius in kilometers")] = 25,
+    limit: Annotated[int, Query(ge=1, le=1000, description="Most fault sections to return")] = 200,
+):
+    """USGS Quaternary fault sections within `km` of a point, nearest first, as GeoJSON lines."""
+    rows = repo.faults_near(lat, lon, km, limit)
+    features = []
+    for row in rows:
+        props = {k: v for k, v in row.items() if k != "geometry"}
+        props["distance_km"] = round(props["distance_km"], 2)
+        features.append(
+            {"type": "Feature", "id": row["id"], "geometry": row["geometry"], "properties": props}
+        )
+    return {
+        "type": "FeatureCollection",
+        "query": {"lat": lat, "lon": lon, "km": km, "limit": limit},
+        "count": len(features),
+        "features": features,
+    }

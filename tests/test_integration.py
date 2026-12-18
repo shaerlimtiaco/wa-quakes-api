@@ -11,6 +11,7 @@ from datetime import UTC, datetime
 import psycopg
 import pytest
 
+from quakes_api.faults import INSERT as FAULT_INSERT
 from quakes_api.load import ensure_schema, upsert_rows
 from quakes_api.repo import Repo
 
@@ -86,3 +87,28 @@ def test_upsert_updates_instead_of_duplicating(repo):
         upsert_rows(conn, [row("here", 47.608, -122.335, mag=4.0)])
     assert repo.count() == 4
     assert repo.get("here")["magnitude"] == 4.0
+
+
+def test_faults_near_measures_distance_to_the_line(repo):
+    # An east-west fault about 5 km north of downtown Seattle (0.045 degrees of latitude).
+    fault = {
+        "fault_id": "t1",
+        "fault_name": "Test fault",
+        "section_name": None,
+        "location": "Washington",
+        "line_type": "Inferred",
+        "age": "<15,000",
+        "slip_rate": None,
+        "slip_sense": None,
+        "fault_class": "A",
+        "fault_url": None,
+        "wkt": "LINESTRING(-122.6 47.653, -122.0 47.653)",
+    }
+    with psycopg.connect(TEST_URL) as conn:
+        conn.execute("TRUNCATE faults RESTART IDENTITY")
+        conn.execute(FAULT_INSERT, fault)
+    near = repo.faults_near(*SEATTLE, km=10)
+    assert [f["fault_name"] for f in near] == ["Test fault"]
+    assert near[0]["distance_km"] == pytest.approx(5.0, abs=0.1)
+    assert near[0]["geometry"]["type"] == "MultiLineString"
+    assert repo.faults_near(*SEATTLE, km=3) == []

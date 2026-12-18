@@ -16,8 +16,9 @@ from dotenv import load_dotenv
 
 from quakes_api.usgs import fetch_washington, parse_features, read_file
 
-# The SQL file ships inside the package, so it is found wherever the package is installed.
-SCHEMA = Path(__file__).resolve().parent / "sql" / "001_earthquakes.sql"
+# The SQL files ship inside the package, so they are found wherever the package is installed.
+# They run in name order (001, 002, ...), so each new table gets the next number.
+SQL_DIR = Path(__file__).resolve().parent / "sql"
 
 UPSERT = """
 INSERT INTO earthquakes (id, magnitude, place, occurred_at, depth_km, url, geom)
@@ -39,8 +40,9 @@ def database_url():
 
 
 def ensure_schema(conn):
-    """Create the earthquakes table and indexes if they don't exist yet."""
-    conn.execute(SCHEMA.read_text())
+    """Create every table and index that doesn't exist yet (runs each sql/*.sql file in order)."""
+    for sql_file in sorted(SQL_DIR.glob("*.sql")):
+        conn.execute(sql_file.read_text())
 
 
 def upsert_rows(conn, rows):

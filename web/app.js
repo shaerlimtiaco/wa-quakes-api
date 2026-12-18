@@ -12,11 +12,12 @@ require([
   "esri/geometry/Circle",
   "esri/geometry/Point",
 ], (Map, MapView, GraphicsLayer, Graphic, Circle, Point) => {
-  // Two layers: the search circle, and the earthquakes on top of it.
+  // Three layers, bottom to top: search circle, faults, earthquakes.
   const searchLayer = new GraphicsLayer({ title: "Search area" });
+  const faultLayer = new GraphicsLayer({ title: "Faults" });
   const quakeLayer = new GraphicsLayer({ title: "Earthquakes" });
 
-  const map = new Map({ basemap: "osm", layers: [searchLayer, quakeLayer] });
+  const map = new Map({ basemap: "osm", layers: [searchLayer, faultLayer, quakeLayer] });
   const view = new MapView({
     container: "viewDiv",
     map,
@@ -54,7 +55,7 @@ require([
   // Clicking the map searches around that spot, unless you clicked an earthquake
   // (then its pop-up opens instead).
   view.on("click", async (event) => {
-    const hit = await view.hitTest(event, { include: [quakeLayer] });
+    const hit = await view.hitTest(event, { include: [quakeLayer, faultLayer] });
     if (hit.results.length > 0) return;
     search(event.mapPoint.latitude, event.mapPoint.longitude);
   });
@@ -66,21 +67,69 @@ require([
     if (minMag) params.set("min_mag", minMag);
 
     setStatus("Searching…");
+    const faultParams = new URLSearchParams({ lat: lat.toFixed(5), lon: lon.toFixed(5), km });
     let data;
+    let faults;
     try {
-      const response = await fetch(`${API_URL}/earthquakes/near?${params}`);
-      if (!response.ok) throw new Error(`the API returned ${response.status}`);
-      data = await response.json();
+      // Ask for earthquakes and faults at the same time, and wait for both.
+      const [quakeRes, faultRes] = await Promise.all([
+        fetch(`${API_URL}/earthquakes/near?${params}`),
+        fetch(`${API_URL}/faults/near?${faultParams}`),
+      ]);
+      if (!quakeRes.ok) throw new Error(`the earthquake search returned ${quakeRes.status}`);
+      if (!faultRes.ok) throw new Error(`the fault search returned ${faultRes.status}`);
+      data = await quakeRes.json();
+      faults = await faultRes.json();
     } catch (err) {
       setStatus(`Search failed: ${err.message}. Is the API running?`, true);
       return;
     }
 
     drawSearchArea(lat, lon, km);
+    drawFaults(faults.features);
     const graphics = drawQuakes(data.features);
     listResults(graphics);
     const magText = minMag ? ` at magnitude ${minMag}+` : "";
-    setStatus(`${data.count} earthquake${data.count === 1 ? "" : "s"} within ${km} km${magText}.`);
+    setStatus(
+      `${data.count} earthquake${data.count === 1 ? "" : "s"}${magText} and ` +
+        `${faults.count} fault section${faults.count === 1 ? "" : "s"} within ${km} km.`,
+    );
+  }
+
+  // Fault lines from the USGS Quaternary Fault and Fold Database.
+  function drawFaults(features) {
+    faultLayer.removeAll();
+    for (const f of features) {
+      const p = f.properties;
+      // GeoJSON MultiLineString coordinates become ArcGIS polyline "paths".
+      const paths = f.geometry.type === "LineString" ? [f.geometry.coordinates] : f.geometry.coordinates;
+      faultLayer.add(
+        new Graphic({
+          geometry: { type: "polyline", paths, spatialReference: { wkid: 4326 } },
+          symbol: {
+            type: "simple-line",
+            color: [130, 60, 20, 0.9],
+            width: p.line_type === "Well constrained" ? 2.5 : 1.5,
+            style: p.line_type === "Inferred" ? "short-dash" : "solid",
+          },
+          attributes: {
+            ...p,
+            section_name: p.section_name ?? "none",
+            slip_rate: p.slip_rate ?? "unknown",
+            age: p.age ?? "unknown",
+            line_type: p.line_type ?? "unknown",
+          },
+          popupTemplate: {
+            title: "{fault_name}",
+            content:
+              "<b>Section:</b> {section_name}<br><b>Most recent movement:</b> {age} years ago<br>" +
+              "<b>Slip rate:</b> {slip_rate}<br><b>How well located:</b> {line_type}<br>" +
+              "<b>Distance from your click:</b> {distance_km} km<br>" +
+              '<a href="{fault_url}" target="_blank" rel="noopener">USGS fault report</a>',
+          },
+        }),
+      );
+    }
   }
 
   function drawSearchArea(lat, lon, km) {
