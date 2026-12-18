@@ -155,6 +155,49 @@ def test_magnetic_edge_compared_with_nearest_fault(repo):
     assert edge["avg_km"] == pytest.approx(1.0, abs=0.05)
 
 
+def test_edge_average_ignores_a_fault_that_only_crosses_it(repo):
+    # The trap we found on real Seattle data: an edge runs 1 km beside one fault
+    # strand while a second strand crosses it. The crossing strand is "closest"
+    # (0 km), but the average must still reflect the strand the edge follows.
+    # Measuring every point to the crossing strand alone would give about 3.7 km.
+    def fault(fault_id, wkt):
+        return {
+            "fault_id": fault_id,
+            "fault_name": "Test fault zone",
+            "section_name": None,
+            "location": "Washington",
+            "line_type": "Inferred",
+            "age": None,
+            "slip_rate": None,
+            "slip_sense": None,
+            "fault_class": "A",
+            "fault_url": None,
+            "wkt": wkt,
+        }
+
+    beside = fault("beside", "LINESTRING(-122.6 47.653, -122.0 47.653)")
+    crossing = fault("crossing", "LINESTRING(-122.4 47.60, -122.4 47.70)")
+    points = [[round(-122.5 + i * 0.01, 2), 47.662] for i in range(21)]
+    edge_geojson = {
+        "features": [
+            {
+                "properties": {"edge_id": 1, "length_km": 15.0, "mean_gradient_nT_per_km": 200.0},
+                "geometry": {"type": "LineString", "coordinates": points},
+            }
+        ]
+    }
+    with psycopg.connect(TEST_URL) as conn:
+        conn.execute("TRUNCATE faults RESTART IDENTITY")
+        conn.execute("TRUNCATE magnetic_edges")
+        conn.execute(FAULT_INSERT, beside)
+        conn.execute(FAULT_INSERT, crossing)
+        for row in parse_edges(edge_geojson):
+            conn.execute(EDGE_INSERT, row)
+    (edge,) = repo.magnetic_edges()
+    assert edge["min_km"] == pytest.approx(0.0, abs=0.01)  # it touches the crossing strand
+    assert 0.85 < edge["avg_km"] < 1.01  # but on average it follows the strand 1 km away
+
+
 def test_startup_creates_missing_tables(repo, monkeypatch):
     # Drop a table, start the API, and check the startup step recreated it.
     from fastapi.testclient import TestClient
