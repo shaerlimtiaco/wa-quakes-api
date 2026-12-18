@@ -209,14 +209,17 @@ LEFT JOIN LATERAL (
 
 # Flood zones near a point, clipped to a circle so a huge river floodplain only sends
 # the part near the click, and simplified to 10 feet for drawing.
+# ST_ForcePolygonCW makes outer rings clockwise and holes counterclockwise. The ArcGIS
+# Maps SDK reads ring direction to tell a hole from a shape: a hole drawn the wrong way
+# round is filled in, which once painted a floodway's hole over farmland.
 FLOOD_ZONES_NEAR_SQL = """
 WITH p AS (
     SELECT ST_Buffer(ST_Transform(ST_SetSRID(ST_MakePoint(%(lon)s, %(lat)s), 4326), 2927),
                      %(feet)s, 32) AS circle
 )
 SELECT z.id, z.risk, z.fld_zone, z.zone_subty,
-       ST_AsGeoJSON(ST_Transform(
-           ST_SimplifyPreserveTopology(ST_Intersection(z.geom, p.circle), 10), 4326), 6)::json
+       ST_AsGeoJSON(ST_ForcePolygonCW(ST_Transform(
+           ST_SimplifyPreserveTopology(ST_Intersection(z.geom, p.circle), 10), 4326)), 6)::json
            AS geometry
 FROM flood_zones z, p
 WHERE ST_Intersects(z.geom, p.circle)
@@ -226,8 +229,8 @@ LIMIT %(limit)s
 
 CITY_EXPOSURE_SQL = """
 SELECT e.*,
-       ST_AsGeoJSON(ST_Transform(ST_SimplifyPreserveTopology(c.geom, 50), 4326), 5)::json
-           AS geometry
+       ST_AsGeoJSON(ST_ForcePolygonCW(ST_Transform(ST_SimplifyPreserveTopology(c.geom, 50), 4326)),
+                    5)::json AS geometry
 FROM city_flood_exposure e JOIN cities c ON c.name = e.name
 ORDER BY e.total DESC, e.name
 """

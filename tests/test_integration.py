@@ -524,3 +524,32 @@ def test_buildings_load_reads_the_box_and_reuses_saved_points(repo, tmp_path, mo
     load_buildings(path, tmp_path / "cities.geojson")
     with psycopg.connect(TEST_URL) as conn:
         assert conn.execute("SELECT count(*) FROM buildings").fetchone()[0] == 2
+
+
+def ring_area(ring):
+    # Shoelace formula in longitude/latitude: negative means clockwise.
+    return sum(x1 * y2 - x2 * y1 for (x1, y1), (x2, y2) in zip(ring, ring[1:], strict=False)) / 2
+
+
+def test_flood_zone_rings_face_the_way_the_map_expects(flood_repo):
+    # A zone with a hole, written the other way round (outer counterclockwise, hole
+    # clockwise). The map draws outer rings clockwise and holes counterclockwise; the
+    # other way round, it fills the hole in.
+    with psycopg.connect(TEST_URL) as conn:
+        conn.execute("TRUNCATE flood_zones RESTART IDENTITY")
+        conn.execute(
+            "INSERT INTO flood_zones (fld_zone, zone_subty, priority, risk, geom) VALUES"
+            " ('AE', NULL, 1, '100-year', ST_GeomFromText('MULTIPOLYGON(("
+            "(1000000 1000000, 1004000 1000000, 1004000 1004000, 1000000 1004000, 1000000 1000000),"
+            "(1001000 1001000, 1001000 1003000, 1003000 1003000, 1003000 1001000,"
+            " 1001000 1001000)))', 2927))"
+        )
+        lon, lat = lonlat(conn, 1002000, 1002000)
+    (zone,) = flood_repo.flood_zones_near(lat, lon, km=3)
+    polygons = zone["geometry"]["coordinates"]
+    if zone["geometry"]["type"] == "Polygon":
+        polygons = [polygons]
+    outer, hole = polygons[0]
+    assert ring_area(outer) < 0  # clockwise
+    assert ring_area(hole) > 0  # counterclockwise
+    assert flood_repo.flood_at(lat, lon)["risk"] is None  # the hole itself is dry

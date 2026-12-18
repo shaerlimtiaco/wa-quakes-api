@@ -142,18 +142,18 @@ Every result above was confirmed more than one way:
 - **Known-answer tests**: test data is placed at known distances (earthquakes 0, 10 and 30 km from Seattle; a magnetic edge exactly 1 km from a fault), so the right answer is known before the code runs.
 - **Edge cases**: missing depths, empty tables, a fault strand that *crosses* an edge rather than following it, overlapping highway routes, gaps between route parts, route IDs typed as numbers, and culverts that must not snap to the wrong route.
 - **Round trips**: a route measure turned into a point and back returns the same measure.
-- **Proof that tests can fail**: the crossing-strand test was run against a deliberately wrong method and failed (3.93 km instead of about 1 km). The highway tests failed when the measure was swapped for the fraction along the line (0.5 instead of 5.0), when route IDs lost their leading zeros, when culverts were allowed to snap to the nearest route instead of their recorded one, when measures were read in degrees instead of meters, and when the lowest flood risk won instead of the highest.
+- **Proof that tests can fail**: the crossing-strand test was run against a deliberately wrong method and failed (3.93 km instead of about 1 km). The highway tests failed when the measure was swapped for the fraction along the line (0.5 instead of 5.0), when route IDs lost their leading zeros, when culverts were allowed to snap to the nearest route instead of their recorded one, when measures were read in degrees instead of meters, when the lowest flood risk won instead of the highest, and when flood zone rings faced the wrong way for the map (which filled a floodway's hole in over farmland until a second click showed the shape changing).
 - **Independent checks**: API results were compared with direct database queries, locally and after deployment.
 - **Artifact removal**: magnetic edges hugging the edge of the survey data were removed (5 of 23). The Seattle, Tacoma and Hood Canal matches were rechecked afterward and still held.
 
 ## Tests and CI
 
-103 pytest tests:
+104 pytest tests:
 
 - **Unit tests (74)**: USGS parsing, fault, edge, highway and culvert preparation, FEMA zone classification, the ArcGIS Pro and published-results comparisons, (including paging through WSDOT's service), and every endpoint against a fake repository (GeoJSON shape, validation, 404s, 503s, CORS).
-- **Integration tests (29)**: the real SQL against a real PostGIS database. They run only when `TEST_DATABASE_URL` points to a test-only database.
+- **Integration tests (30)**: the real SQL against a real PostGIS database. They run only when `TEST_DATABASE_URL` points to a test-only database.
 
-GitHub Actions runs Ruff (lint and format) and all 103 tests against a PostGIS service container on every push, and builds the Docker image. The map's wake-up and retry behavior was tested by simulating a slow server, a server that fails twice before answering, and a local API that isn't running.
+GitHub Actions runs Ruff (lint and format) and all 104 tests against a PostGIS service container on every push, and builds the Docker image. The map's wake-up and retry behavior was tested by simulating a slow server, a server that fails twice before answering, and a local API that isn't running.
 
 ## Develop
 
