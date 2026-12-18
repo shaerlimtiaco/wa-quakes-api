@@ -2,14 +2,15 @@
 
 [![ci](https://github.com/shaerlimtiaco/wa-quakes-api/actions/workflows/ci.yml/badge.svg)](https://github.com/shaerlimtiaco/wa-quakes-api/actions/workflows/ci.yml)
 
-A geospatial REST API and web map for Washington earthquakes, mapped faults, magnetic edges, state highways and fish passage barriers. Loaders bring three datasets into **PostGIS**, a **FastAPI** service answers spatial questions and returns **GeoJSON**, and a web map built with the **ArcGIS Maps SDK for JavaScript** displays the results. Everything runs in **Docker**.
+A geospatial REST API and web map for Washington earthquakes, mapped faults, magnetic edges, state highways, fish passage barriers and FEMA flood exposure. Loaders bring three datasets into **PostGIS**, a **FastAPI** service answers spatial questions and returns **GeoJSON**, and a web map built with the **ArcGIS Maps SDK for JavaScript** displays the results. Everything runs in **Docker**.
 
 ```
 USGS earthquakes ────────> quakes-load  ──┐
 USGS Quaternary faults ──> quakes-faults ─┼─> PostGIS <── FastAPI <── web map / any client
 1973 magnetic edges ─────> quakes-edges ──┤   (Neon)      (Render)    (GitHub Pages)
 WSDOT highway LRS ───────> quakes-highways┤
-WSDOT fish passage ──────> quakes-culverts┘
+WSDOT fish passage ──────> quakes-culverts┤
+FEMA flood + buildings ──> quakes-flood ──┘
 ```
 
 **Live:** [web map](https://shaerlimtiaco.github.io/wa-quakes-api/) · [API documentation](https://wa-quakes-api.onrender.com/docs) · [earthquake stats](https://wa-quakes-api.onrender.com/earthquakes/stats)
@@ -44,6 +45,9 @@ This is a **validation, not a discovery**. USGS scientists used aeromagnetic dat
 | `GET /highways/point?route=&arm=` | The map location of a route and measure, e.g. `route=I-5&arm=165` |
 | `GET /highways` | Every mainline state route, simplified for drawing |
 | `GET /culverts` | King and Pierce fish passage barriers, each located on its recorded state route (ARM, distance, and offset from WSDOT's posted milepost) |
+| `GET /flood/at?lat=&lon=` | Whether a spot is in a FEMA flood zone (100-year, 500-year or levee-protected) and which city it's in |
+| `GET /flood/zones?lat=&lon=&km=` | Flood zone polygons within `km` (up to 3) of a point, clipped to that circle |
+| `GET /flood/cities` | Each of 14 cities' flood exposure: buildings and land area by flood risk |
 | `GET /magnetic-edges` | Each magnetic edge with its nearest fault, closest approach and average distance |
 | `GET /docs` | Interactive API documentation |
 
@@ -61,7 +65,10 @@ docker compose run --rm -v "%cd%\data:/data" api quakes-faults load /data/qfault
 docker compose run --rm -v "%cd%\data:/data" api quakes-edges load /data/magnetic_edges.geojson
 docker compose run --rm api quakes-highways load
 docker compose run --rm api quakes-culverts load
+quakes-flood load DATA_FOLDER
 ```
+
+`quakes-flood` reads large local files (FEMA flood maps for King and Pierce counties, city boundaries and Microsoft building footprints), so it runs from a Python environment with this package installed rather than inside the container.
 
 Set `POSTGRES_PASSWORD` in `.env` before starting. The fault and edge files go in `data/`, which is kept out of Git. Then open http://127.0.0.1:8000/docs.
 
@@ -103,6 +110,22 @@ Culverts that block salmon are loaded from WSDOT's Fish Passage inventory (King 
 
 After the fix, **all 349 barriers agree with ArcGIS Pro to within 0.01 mile**, with a median difference of 0.003 mile. ArcGIS Pro's measures were saved rounded to 0.01 mile, so a typical difference of 0.0025 is what rounding alone produces: the two tools now agree as closely as the reference can show.
 
+## Flood exposure
+
+This reproduces my [postgis-pipeline](https://github.com/shaerlimtiaco/postgis-pipeline) and [south-king-flood-risk](https://github.com/shaerlimtiaco/south-king-flood-risk) analyses inside this database: FEMA flood zones for King and Pierce counties, 14 city boundaries, and Microsoft building footprints, all in Washington State Plane South (EPSG:2927, feet) like the originals.
+
+- Each building is stored as one point guaranteed to be inside its footprint (the same point the original analysis used), which keeps 800,000+ buildings small enough for a free cloud database.
+- A building's flood risk is the highest risk of any zone it's in: 100-year, then 500-year, then levee-protected.
+- Reading the statewide building file is slow, so the building points are saved beside it and reused, and that reading happens before any database transaction opens (Neon ends a transaction left idle for 5 minutes, which is how the first full load failed).
+- `quakes-flood analyze` recomputes every city's exposure, and `quakes-flood compare` checks it against the published results, city by city.
+
+**How the recomputed results compare.** The building count in every city matches the published one exactly (for example Kent 33,386 and Renton 28,869), and Kent's land in flood zones matches to the tenth of a percent (8.8, 0.4 and 4.4 percent). The count of *exposed* buildings is close but not identical: within 15 buildings in every city (Kent 1,311 against 1,300, Seattle 863 against 848). Two tests narrowed down why:
+
+1. **Not the repaired polygons.** 63 FEMA polygons were invalid and were repaired with `ST_MakeValid`. But seven cities differ even though none of their exposed buildings fall in a repaired polygon, so the repairs can't be the whole explanation.
+2. **Consistent with buildings that sit on a flood zone's edge.** In every city, the difference is no larger than the number of exposed buildings whose point lies within 1 meter of a zone boundary (Seattle: 15 against 82; Kent: 11 against 51). For those buildings, a tiny shift in where the point lands, from a different software version or coordinate transformation than the original run, decides inside or outside.
+
+So the two analyses agree on everything except buildings that straddle a flood line, which is a real limit of counting each building by a single point. The 817,520 buildings loaded here are 4 fewer than the original 817,524; all of them fall outside the 14 cities.
+
 ## How it's built
 
 - **PostGIS** `geography` columns, so distances are true kilometers on the Earth's surface, with **GIST spatial indexes**. Nearest-first searches use the `<->` operator.
@@ -119,18 +142,18 @@ Every result above was confirmed more than one way:
 - **Known-answer tests**: test data is placed at known distances (earthquakes 0, 10 and 30 km from Seattle; a magnetic edge exactly 1 km from a fault), so the right answer is known before the code runs.
 - **Edge cases**: missing depths, empty tables, a fault strand that *crosses* an edge rather than following it, overlapping highway routes, gaps between route parts, route IDs typed as numbers, and culverts that must not snap to the wrong route.
 - **Round trips**: a route measure turned into a point and back returns the same measure.
-- **Proof that tests can fail**: the crossing-strand test was run against a deliberately wrong method and failed (3.93 km instead of about 1 km). The highway tests failed when the measure was swapped for the fraction along the line (0.5 instead of 5.0), when route IDs lost their leading zeros, when culverts were allowed to snap to the nearest route instead of their recorded one, and when measures were read in degrees instead of meters.
+- **Proof that tests can fail**: the crossing-strand test was run against a deliberately wrong method and failed (3.93 km instead of about 1 km). The highway tests failed when the measure was swapped for the fraction along the line (0.5 instead of 5.0), when route IDs lost their leading zeros, when culverts were allowed to snap to the nearest route instead of their recorded one, when measures were read in degrees instead of meters, and when the lowest flood risk won instead of the highest.
 - **Independent checks**: API results were compared with direct database queries, locally and after deployment.
 - **Artifact removal**: magnetic edges hugging the edge of the survey data were removed (5 of 23). The Seattle, Tacoma and Hood Canal matches were rechecked afterward and still held.
 
 ## Tests and CI
 
-83 pytest tests:
+103 pytest tests:
 
-- **Unit tests (58)**: USGS parsing, fault, edge, highway and culvert preparation, the ArcGIS Pro comparison, (including paging through WSDOT's service), and every endpoint against a fake repository (GeoJSON shape, validation, 404s, 503s, CORS).
-- **Integration tests (25)**: the real SQL against a real PostGIS database. They run only when `TEST_DATABASE_URL` points to a test-only database.
+- **Unit tests (74)**: USGS parsing, fault, edge, highway and culvert preparation, FEMA zone classification, the ArcGIS Pro and published-results comparisons, (including paging through WSDOT's service), and every endpoint against a fake repository (GeoJSON shape, validation, 404s, 503s, CORS).
+- **Integration tests (29)**: the real SQL against a real PostGIS database. They run only when `TEST_DATABASE_URL` points to a test-only database.
 
-GitHub Actions runs Ruff (lint and format) and all 83 tests against a PostGIS service container on every push, and builds the Docker image. The map's wake-up and retry behavior was tested by simulating a slow server, a server that fails twice before answering, and a local API that isn't running.
+GitHub Actions runs Ruff (lint and format) and all 103 tests against a PostGIS service container on every push, and builds the Docker image. The map's wake-up and retry behavior was tested by simulating a slow server, a server that fails twice before answering, and a local API that isn't running.
 
 ## Develop
 
@@ -147,5 +170,7 @@ pytest
 - Faults: USGS Quaternary Fault and Fold Database of the United States, clipped to Washington.
 - State highways: [WSDOT State Route LRS](https://data.wsdot.wa.gov/arcgis/rest/services/Shared/LRSData/FeatureServer/0), mainline routes (3-character Route IDs).
 - Fish passage barriers: [WSDOT Fish Passage inventory](https://data.wsdot.wa.gov/arcgis/rest/services/Shared/FishPassageData/FeatureServer/4), King and Pierce counties, barrier status Yes.
+- Flood zones: [FEMA National Flood Hazard Layer](https://msc.fema.gov/), King County (effective September 2026) and Pierce County (February 2025).
+- Buildings: [Microsoft US Building Footprints](https://github.com/microsoft/USBuildingFootprints). Cities: U.S. Census Bureau place boundaries.
 - Magnetic edges: derived from a 1973 Puget Sound aeromagnetic survey in [puget-aeromag](https://github.com/shaerlimtiaco/puget-aeromag).
 - Reference: Blakely, R.J., Wells, R.E., Weaver, C.S., and Johnson, S.Y., 2002, Location, structure, and seismicity of the Seattle fault zone, Washington: Evidence from aeromagnetic anomalies, geologic mapping, and seismic-reflection data: GSA Bulletin, v. 114, p. 169–177, https://doi.org/10.1130/0016-7606(2002)114<0169:LSASOT>2.0.CO;2

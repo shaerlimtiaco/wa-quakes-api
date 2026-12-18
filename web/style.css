@@ -164,3 +164,14 @@ footer {
   border-bottom: 9px solid rgba(13, 148, 136, 0.9);
   vertical-align: middle;
 }
+
+.legend .fz {
+  display: inline-block;
+  width: 12px;
+  height: 10px;
+  vertical-align: middle;
+}
+
+.legend .z100 { background: rgba(37, 99, 235, 0.35); border: 1px solid rgb(37, 99, 235); }
+.legend .z500 { background: rgba(245, 158, 11, 0.35); border: 1px solid rgb(245, 158, 11); }
+.legend .zlev { background: rgba(107, 114, 128, 0.35); border: 1px solid rgb(107, 114, 128); }

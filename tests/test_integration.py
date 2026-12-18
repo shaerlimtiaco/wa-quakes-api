@@ -16,6 +16,7 @@ from quakes_api.culverts import parse_culverts
 from quakes_api.edges import INSERT as EDGE_INSERT
 from quakes_api.edges import parse_edges
 from quakes_api.faults import INSERT as FAULT_INSERT
+from quakes_api.flood import analyze
 from quakes_api.highways import INSERT as ROUTE_INSERT
 from quakes_api.highways import parse_routes
 from quakes_api.load import ensure_schema, upsert_rows
@@ -405,3 +406,121 @@ def test_measure_on_a_diagonal_route_is_read_in_meters(repo):
     load_culverts(("diag", "I-5", 47.4972561292135, -122.33138016681501))
     (culvert,) = repo.culverts()
     assert culvert["arm"] == pytest.approx(5.0, abs=0.005)
+
+
+# ---------------------------------------------------------------------------
+# Flood exposure, in State Plane feet (EPSG:2927). A square city 10,000 ft on a side.
+# The 100-year zone covers its west half (x up to 1,005,000). The 500-year zone covers
+# x 1,004,000 to 1,008,000, overlapping the 100-year zone for 1,000 ft.
+
+SQUARE = "MULTIPOLYGON(((1000000 1000000, 1010000 1000000, 1010000 1010000, 1000000 1010000, 1000000 1000000)))"  # noqa: E501
+
+
+def box(x1, x2):
+    return f"MULTIPOLYGON((({x1} 995000, {x2} 995000, {x2} 1015000, {x1} 1015000, {x1} 995000)))"
+
+
+@pytest.fixture
+def flood_repo(repo):
+    with psycopg.connect(TEST_URL) as conn:
+        conn.execute(
+            "TRUNCATE cities, flood_zones, buildings, city_flood_exposure RESTART IDENTITY"
+        )
+        conn.execute("INSERT INTO cities VALUES ('Square', ST_GeomFromText(%s, 2927))", [SQUARE])
+        zones = [
+            ("AE", None, 1, "100-year", box(990000, 1005000)),
+            ("X", "0.2 PCT ANNUAL CHANCE FLOOD HAZARD", 2, "500-year", box(1004000, 1008000)),
+        ]
+        for z in zones:
+            conn.execute(
+                "INSERT INTO flood_zones (fld_zone, zone_subty, priority, risk, geom)"
+                " VALUES (%s, %s, %s, %s, ST_GeomFromText(%s, 2927))",
+                z,
+            )
+        for x in (1001000, 1004500, 1006000, 1009000, 1020000):
+            conn.execute(
+                "INSERT INTO buildings (geom) VALUES (ST_SetSRID(ST_MakePoint(%s, 1005000), 2927))",
+                [x],
+            )
+        analyze(conn)
+    return repo
+
+
+def lonlat(conn, x, y):
+    return conn.execute(
+        "SELECT ST_X(p), ST_Y(p) FROM (SELECT ST_Transform(ST_SetSRID(ST_MakePoint(%s, %s), 2927),"
+        " 4326) AS p) t",
+        [x, y],
+    ).fetchone()
+
+
+def test_exposure_known_answers(flood_repo):
+    (city,) = flood_repo.city_exposure()
+    # 100-year only, both (100-year wins), 500-year only, no zone, outside the city.
+    assert (city["year_100"], city["year_500"], city["levee"]) == (2, 1, 0)
+    assert city["total"] == 3
+    assert city["all_buildings"] == 4  # the building outside the city isn't counted
+    assert city["city_sqmi"] == pytest.approx(100_000_000 / 27_878_400)
+    assert city["sqmi_100"] / city["city_sqmi"] == pytest.approx(0.5)  # west half
+    assert city["sqmi_500"] / city["city_sqmi"] == pytest.approx(0.4)  # 4,000 ft strip
+
+
+def test_flood_at_a_point(flood_repo):
+    with psycopg.connect(TEST_URL) as conn:
+        in_both = lonlat(conn, 1004500, 1005000)
+        dry = lonlat(conn, 1009000, 1005000)
+    found = flood_repo.flood_at(in_both[1], in_both[0])
+    assert found["risk"] == "100-year"  # the highest risk wins where zones overlap
+    assert found["city"] == "Square"
+    assert flood_repo.flood_at(dry[1], dry[0])["risk"] is None
+
+
+def test_flood_zones_near_are_clipped_to_the_circle(flood_repo):
+    with psycopg.connect(TEST_URL) as conn:
+        lon, lat = lonlat(conn, 1001000, 1005000)
+    zones = flood_repo.flood_zones_near(
+        lat, lon, km=0.5
+    )  # 1,640 ft: the 500-year zone is 3,000 ft away
+    assert [z["risk"] for z in zones] == ["100-year"]
+    assert zones[0]["geometry"]["type"] in ("Polygon", "MultiPolygon")
+
+
+def test_buildings_load_reads_the_box_and_reuses_saved_points(repo, tmp_path, monkeypatch):
+    # Two buildings inside the cities' box and one outside it. The first load reads the
+    # file and saves the points; the second reuses them (the slow file is not needed).
+    import json
+
+    from quakes_api.flood import load_buildings
+
+    def square(lon, lat, d=0.0005):
+        return [[[lon, lat], [lon + d, lat], [lon + d, lat + d], [lon, lat + d], [lon, lat]]]
+
+    city = {
+        "type": "Feature",
+        "properties": {"NAME": "Test"},
+        "geometry": {"type": "Polygon", "coordinates": square(-122.40, 47.40, 0.1)},
+    }
+    (tmp_path / "cities.geojson").write_text(
+        json.dumps({"type": "FeatureCollection", "features": [city]})
+    )
+    buildings = [
+        {
+            "type": "Feature",
+            "properties": {},
+            "geometry": {"type": "Polygon", "coordinates": square(lon, lat)},
+        }
+        for lon, lat in [(-122.35, 47.45), (-122.32, 47.42), (-121.0, 46.0)]
+    ]
+    path = tmp_path / "Washington.geojson"
+    path.write_text(json.dumps({"type": "FeatureCollection", "features": buildings}))
+    monkeypatch.setenv("DATABASE_URL", TEST_URL)
+
+    load_buildings(path, tmp_path / "cities.geojson")
+    with psycopg.connect(TEST_URL) as conn:
+        assert conn.execute("SELECT count(*) FROM buildings").fetchone()[0] == 2
+    assert (tmp_path / "building_points_2927.csv").exists()
+
+    path.unlink()  # the saved points are enough now
+    load_buildings(path, tmp_path / "cities.geojson")
+    with psycopg.connect(TEST_URL) as conn:
+        assert conn.execute("SELECT count(*) FROM buildings").fetchone()[0] == 2

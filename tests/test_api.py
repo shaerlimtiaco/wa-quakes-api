@@ -91,6 +91,40 @@ class FakeRepo:
             {**base, "site_num": "2", "route_id": None, "arm": None, "distance_m": None},
         ]
 
+    def flood_at(self, lat, lon):
+        if lat > 47.4:
+            return {"risk": "100-year", "fld_zone": "AE", "zone_subty": "FLOODWAY", "city": "Kent"}
+        return {"risk": None, "fld_zone": None, "zone_subty": None, "city": None}
+
+    def flood_zones_near(self, lat, lon, km, limit=400):
+        self.last_zones = (lat, lon, km)
+        return [
+            {
+                "id": 7,
+                "risk": "500-year",
+                "fld_zone": "X",
+                "zone_subty": "0.2 PCT ANNUAL CHANCE FLOOD HAZARD",
+                "geometry": {"type": "Polygon", "coordinates": []},
+            }
+        ]
+
+    def city_exposure(self):
+        return [
+            {
+                "name": "Kent",
+                "year_100": 502,
+                "year_500": 36,
+                "levee": 762,
+                "total": 1300,
+                "all_buildings": 33386,
+                "city_sqmi": 34.4213,
+                "sqmi_100": 3.03,
+                "sqmi_500": 0.12,
+                "sqmi_levee": 1.52,
+                "geometry": {"type": "MultiPolygon", "coordinates": []},
+            }
+        ]
+
     def stats(self):
         return {"total": 166, "largest_magnitude": 3.1, "average_depth_km": Decimal("14.8")}
 
@@ -337,3 +371,32 @@ def test_culverts(client_and_repo):
     assert not_located["located"] is False
     assert not_located["arm"] is None
     assert body["features"][0]["geometry"] == {"type": "Point", "coordinates": [-122.25, 47.35]}
+
+
+def test_flood_at_in_a_zone(client_and_repo):
+    client, _ = client_and_repo
+    body = client.get("/flood/at", params={"lat": 47.38, "lon": -122.23}).json()
+    assert body["in_flood_zone"] is False
+    body = client.get("/flood/at", params={"lat": 47.41, "lon": -122.23}).json()
+    assert body["in_flood_zone"] is True
+    assert body["risk"] == "100-year"
+    assert body["city"] == "Kent"
+
+
+def test_flood_zones_radius_is_limited(client_and_repo):
+    client, fake = client_and_repo
+    r = client.get("/flood/zones", params={"lat": 47.4, "lon": -122.2})
+    assert r.status_code == 200
+    assert fake.last_zones == (47.4, -122.2, 1.5)  # default radius
+    assert r.json()["features"][0]["properties"]["risk"] == "500-year"
+    too_big = client.get("/flood/zones", params={"lat": 47.4, "lon": -122.2, "km": 10})
+    assert too_big.status_code == 422
+
+
+def test_flood_cities_percentages(client_and_repo):
+    client, _ = client_and_repo
+    (kent,) = (f["properties"] for f in client.get("/flood/cities").json()["features"])
+    assert kent["buildings_exposed"] == 1300
+    assert kent["pct_buildings_exposed"] == 3.9  # 1,300 of 33,386, as published
+    assert kent["pct_land_100_year"] == 8.8
+    assert kent["pct_land_levee"] == 4.4

@@ -18,6 +18,7 @@ quakes-faults = "quakes_api.faults:main"
 quakes-edges = "quakes_api.edges:main"
 quakes-highways = "quakes_api.highways:main"
 quakes-culverts = "quakes_api.culverts:main"
+quakes-flood = "quakes_api.flood:main"
 
 [tool.setuptools.package-data]
 quakes_api = ["sql/*.sql"]

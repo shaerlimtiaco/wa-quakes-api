@@ -330,3 +330,82 @@ def culverts(repo: RepoDep):
         "located": located,
         "features": features,
     }
+
+
+# ---------------------------------------------------------------------------
+# FEMA flood exposure for 14 Seattle-Tacoma cities.
+
+
+@app.get("/flood/at")
+def flood_at(
+    repo: RepoDep,
+    lat: Annotated[float, Query(ge=-90, le=90, description="Latitude of the point")],
+    lon: Annotated[float, Query(ge=-180, le=180, description="Longitude of the point")],
+):
+    """Is this spot in a FEMA flood zone? Gives the highest risk there and the city."""
+    row = repo.flood_at(lat, lon)
+    return {
+        "query": {"lat": lat, "lon": lon},
+        "in_flood_zone": row["risk"] is not None,
+        "risk": row["risk"],
+        "fld_zone": row["fld_zone"],
+        "zone_subtype": row["zone_subty"],
+        "city": row["city"],
+    }
+
+
+@app.get("/flood/zones")
+def flood_zones(
+    repo: RepoDep,
+    lat: Annotated[float, Query(ge=-90, le=90, description="Latitude of the center")],
+    lon: Annotated[float, Query(ge=-180, le=180, description="Longitude of the center")],
+    km: Annotated[float, Query(gt=0, le=3, description="Radius in kilometers (up to 3)")] = 1.5,
+):
+    """Flood zone polygons within `km` of a point, clipped to that circle, for drawing."""
+    features = [
+        {
+            "type": "Feature",
+            "id": r["id"],
+            "geometry": r["geometry"],
+            "properties": {
+                "risk": r["risk"],
+                "fld_zone": r["fld_zone"],
+                "zone_subtype": r["zone_subty"],
+            },
+        }
+        for r in repo.flood_zones_near(lat, lon, km)
+    ]
+    return {
+        "type": "FeatureCollection",
+        "query": {"lat": lat, "lon": lon, "km": km},
+        "count": len(features),
+        "features": features,
+    }
+
+
+def pct(part, whole):
+    return round(part / whole * 100, 1) if whole else None
+
+
+@app.get("/flood/cities")
+def flood_cities(repo: RepoDep):
+    """Each city's flood exposure: buildings by flood risk and land area by flood risk."""
+    features = []
+    for r in repo.city_exposure():
+        props = {
+            "name": r["name"],
+            "buildings_100_year": r["year_100"],
+            "buildings_500_year": r["year_500"],
+            "buildings_levee": r["levee"],
+            "buildings_exposed": r["total"],
+            "buildings_all": r["all_buildings"],
+            "pct_buildings_exposed": pct(r["total"], r["all_buildings"]),
+            "city_sqmi": round(r["city_sqmi"], 2),
+            "pct_land_100_year": pct(r["sqmi_100"], r["city_sqmi"]),
+            "pct_land_500_year": pct(r["sqmi_500"], r["city_sqmi"]),
+            "pct_land_levee": pct(r["sqmi_levee"], r["city_sqmi"]),
+        }
+        features.append(
+            {"type": "Feature", "id": r["name"], "geometry": r["geometry"], "properties": props}
+        )
+    return {"type": "FeatureCollection", "count": len(features), "features": features}

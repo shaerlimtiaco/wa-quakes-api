@@ -15,7 +15,7 @@
   <aside id="panel">
     <h1>Puget Sound Hazards Explorer</h1>
     <p class="intro">Click anywhere on the map to find recent earthquakes and mapped faults near that spot.</p>
-    <p class="legend"><span class="dot"></span> Earthquake (size = magnitude) &nbsp; <span class="line"></span> Fault (dashed = inferred)<br><span class="edge"></span> Magnetic edge (1973 survey) &nbsp; <span class="hwy"></span> State highway<br><span class="culvert"></span> Fish passage barrier (gray = not located)</p>
+    <p class="legend"><span class="dot"></span> Earthquake (size = magnitude) &nbsp; <span class="line"></span> Fault (dashed = inferred)<br><span class="edge"></span> Magnetic edge (1973 survey) &nbsp; <span class="hwy"></span> State highway<br><span class="culvert"></span> Fish passage barrier (gray = not located)<br><span class="fz z100"></span> 100-year <span class="fz z500"></span> 500-year <span class="fz zlev"></span> levee-protected flood zone (near your click)</p>
 
     <label for="radius">Search radius: <strong><span id="radiusLabel">25</span> km</strong></label>
     <input id="radius" type="range" min="5" max="100" step="5" value="25">
@@ -42,7 +42,7 @@
     <ol id="results"></ol>
 
     <footer>
-      Earthquakes: USGS, last 30 days. Faults: USGS Quaternary Fault and Fold Database. Highways: WSDOT State Route LRS. Fish passage barriers: WSDOT. Served by
+      Earthquakes: USGS, last 30 days. Faults: USGS Quaternary Fault and Fold Database. Highways: WSDOT State Route LRS. Fish passage barriers: WSDOT. Flood zones: FEMA; buildings: Microsoft. Served by
       <a href="https://github.com/shaerlimtiaco/wa-quakes-api">wa-quakes-api</a>
       (FastAPI + PostGIS).
     </footer>

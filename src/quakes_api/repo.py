@@ -148,6 +148,91 @@ ORDER BY c.site_num
 """
 
 
+# ---------------------------------------------------------------------------
+# Flood exposure. Everything is in EPSG:2927 (State Plane South, US feet), like the
+# original analysis. 27,878,400 square feet = 1 square mile; 3,280.84 feet = 1 km.
+
+# Recompute the exposure table: for each building point, its city and its highest
+# flood risk (100-year beats 500-year beats levee-protected), then land area by risk.
+EXPOSURE_SQL = """
+INSERT INTO city_flood_exposure (name, year_100, year_500, levee, total, all_buildings,
+                                 city_sqmi, sqmi_100, sqmi_500, sqmi_levee)
+WITH pts AS (
+    SELECT b.id, c.name, b.geom
+    FROM buildings b JOIN cities c ON ST_Within(b.geom, c.geom)
+),
+hits AS (
+    SELECT p.id, p.name, min(z.priority) AS priority
+    FROM pts p JOIN flood_zones z ON ST_Within(p.geom, z.geom)
+    GROUP BY p.id, p.name
+),
+building_counts AS (
+    SELECT name,
+           count(*) FILTER (WHERE priority = 1) AS year_100,
+           count(*) FILTER (WHERE priority = 2) AS year_500,
+           count(*) FILTER (WHERE priority = 3) AS levee,
+           count(*) AS total
+    FROM hits GROUP BY name
+),
+all_counts AS (SELECT name, count(*) AS n FROM pts GROUP BY name),
+land AS (
+    SELECT c.name,
+           sum(ST_Area(ST_Intersection(c.geom, z.geom))) FILTER (WHERE z.priority = 1) AS a100,
+           sum(ST_Area(ST_Intersection(c.geom, z.geom))) FILTER (WHERE z.priority = 2) AS a500,
+           sum(ST_Area(ST_Intersection(c.geom, z.geom))) FILTER (WHERE z.priority = 3) AS alev
+    FROM cities c JOIN flood_zones z ON ST_Intersects(c.geom, z.geom)
+    GROUP BY c.name
+)
+SELECT c.name,
+       coalesce(bc.year_100, 0), coalesce(bc.year_500, 0), coalesce(bc.levee, 0),
+       coalesce(bc.total, 0), coalesce(ac.n, 0),
+       ST_Area(c.geom) / 27878400,
+       coalesce(l.a100, 0) / 27878400, coalesce(l.a500, 0) / 27878400,
+       coalesce(l.alev, 0) / 27878400
+FROM cities c
+LEFT JOIN building_counts bc ON bc.name = c.name
+LEFT JOIN all_counts ac ON ac.name = c.name
+LEFT JOIN land l ON l.name = c.name
+"""
+
+# The highest-risk flood zone at a point (if any) and the city it's in (if any).
+FLOOD_AT_SQL = """
+WITH p AS (SELECT ST_Transform(ST_SetSRID(ST_MakePoint(%(lon)s, %(lat)s), 4326), 2927) AS pt)
+SELECT z.risk, z.fld_zone, z.zone_subty,
+       (SELECT c.name FROM cities c WHERE ST_Within(p.pt, c.geom) LIMIT 1) AS city
+FROM p
+LEFT JOIN LATERAL (
+    SELECT risk, fld_zone, zone_subty FROM flood_zones
+    WHERE ST_Within(p.pt, geom) ORDER BY priority LIMIT 1
+) z ON true
+"""
+
+# Flood zones near a point, clipped to a circle so a huge river floodplain only sends
+# the part near the click, and simplified to 10 feet for drawing.
+FLOOD_ZONES_NEAR_SQL = """
+WITH p AS (
+    SELECT ST_Buffer(ST_Transform(ST_SetSRID(ST_MakePoint(%(lon)s, %(lat)s), 4326), 2927),
+                     %(feet)s, 32) AS circle
+)
+SELECT z.id, z.risk, z.fld_zone, z.zone_subty,
+       ST_AsGeoJSON(ST_Transform(
+           ST_SimplifyPreserveTopology(ST_Intersection(z.geom, p.circle), 10), 4326), 6)::json
+           AS geometry
+FROM flood_zones z, p
+WHERE ST_Intersects(z.geom, p.circle)
+ORDER BY z.priority
+LIMIT %(limit)s
+"""
+
+CITY_EXPOSURE_SQL = """
+SELECT e.*,
+       ST_AsGeoJSON(ST_Transform(ST_SimplifyPreserveTopology(c.geom, 50), 4326), 5)::json
+           AS geometry
+FROM city_flood_exposure e JOIN cities c ON c.name = e.name
+ORDER BY e.total DESC, e.name
+"""
+
+
 class Repo:
     def __init__(self, url=None):
         load_dotenv()
@@ -203,3 +288,13 @@ class Repo:
 
     def culverts(self):
         return self._query(CULVERTS_SQL)
+
+    def flood_at(self, lat, lon):
+        return self._query(FLOOD_AT_SQL, {"lat": lat, "lon": lon})[0]
+
+    def flood_zones_near(self, lat, lon, km, limit=400):
+        params = {"lat": lat, "lon": lon, "feet": km * 3280.8399, "limit": limit}
+        return self._query(FLOOD_ZONES_NEAR_SQL, params)
+
+    def city_exposure(self):
+        return self._query(CITY_EXPOSURE_SQL)

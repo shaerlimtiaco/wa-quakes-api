@@ -15,6 +15,8 @@ require([
 ], (Map, MapView, GraphicsLayer, Graphic, Circle, Point) => {
   // Layers, bottom to top: highways, magnetic edges, search circle, faults,
   // earthquakes, and the marker for a route + ARM lookup.
+  const cityLayer = new GraphicsLayer({ title: "Cities (flood exposure)" });
+  const floodLayer = new GraphicsLayer({ title: "FEMA flood zones" });
   const highwayLayer = new GraphicsLayer({ title: "State highways" });
   const markerLayer = new GraphicsLayer({ title: "Highway location" });
   const culvertLayer = new GraphicsLayer({ title: "Fish passage barriers" });
@@ -23,7 +25,7 @@ require([
   const faultLayer = new GraphicsLayer({ title: "Faults" });
   const quakeLayer = new GraphicsLayer({ title: "Earthquakes" });
 
-  const map = new Map({ basemap: "osm", layers: [highwayLayer, edgeLayer, searchLayer, faultLayer, culvertLayer, quakeLayer, markerLayer] });
+  const map = new Map({ basemap: "osm", layers: [cityLayer, floodLayer, highwayLayer, edgeLayer, searchLayer, faultLayer, culvertLayer, quakeLayer, markerLayer] });
   const view = new MapView({
     container: "viewDiv",
     map,
@@ -103,6 +105,7 @@ require([
     const faultParams = new URLSearchParams({ lat: lat.toFixed(5), lon: lon.toFixed(5), km });
     // The nearest state highway is a bonus: if it fails, the search still works.
     const highwayPromise = nearestHighway(lat, lon);
+    const floodPromise = floodHere(lat, lon);
     let data;
     let faults;
     try {
@@ -126,10 +129,12 @@ require([
     listResults(graphics);
     const magText = minMag ? ` at magnitude ${minMag}+` : "";
     const highway = await highwayPromise;
+    const flood = await floodPromise;
     setStatus(
       `${data.count} earthquake${data.count === 1 ? "" : "s"}${magText} and ` +
         `${faults.count} fault section${faults.count === 1 ? "" : "s"} within ${km} km.` +
-        (highway ? ` ${highway}` : ""),
+        (highway ? ` ${highway}` : "") +
+        (flood ? ` ${flood}` : ""),
     );
   }
 
@@ -238,6 +243,80 @@ require([
       const item = document.createElement("li");
       item.appendChild(button);
       listEl.appendChild(item);
+    }
+  }
+
+  // FEMA flood risk at a clicked spot, as a sentence (or null), and the flood zones
+  // within 1.5 km drawn on the map. Flood data covers 14 Seattle-Tacoma cities' area.
+  const FLOOD_COLORS = {
+    "100-year": [37, 99, 235],
+    "500-year": [245, 158, 11],
+    "Levee-protected": [107, 114, 128],
+  };
+
+  async function floodHere(lat, lon) {
+    const params = new URLSearchParams({ lat: lat.toFixed(5), lon: lon.toFixed(5) });
+    try {
+      const [atRes, zonesRes] = await Promise.all([
+        fetch(`${API_URL}/flood/at?${params}`),
+        fetch(`${API_URL}/flood/zones?${params}&km=1.5`),
+      ]);
+      floodLayer.removeAll();
+      if (zonesRes.ok) {
+        const zones = await zonesRes.json();
+        for (const f of zones.features) {
+          if (!f.geometry) continue;
+          const rings = f.geometry.type === "Polygon" ? f.geometry.coordinates : f.geometry.coordinates.flat();
+          const c = FLOOD_COLORS[f.properties.risk] ?? [100, 100, 100];
+          floodLayer.add(
+            new Graphic({
+              geometry: { type: "polygon", rings, spatialReference: { wkid: 4326 } },
+              symbol: { type: "simple-fill", color: [...c, 0.3], outline: { color: [...c, 0.8], width: 0.8 } },
+            }),
+          );
+        }
+      }
+      if (!atRes.ok) return null;
+      const at = await atRes.json();
+      const where = at.city ? ` in ${at.city}` : "";
+      const here = at.in_flood_zone
+        ? `This spot is in the ${at.risk} flood zone (FEMA zone ${at.fld_zone})${where}.`
+        : `This spot is not in a mapped FEMA flood zone${where}.`;
+      const c = cityExposure[at.city];
+      const summary = c
+        ? ` ${c.name}: ${c.buildings_exposed.toLocaleString()} of ${c.buildings_all.toLocaleString()} ` +
+          `buildings (${c.pct_buildings_exposed}%) are in flood zones.`
+        : "";
+      return here + summary;
+    } catch (err) {
+      return null;
+    }
+  }
+
+  // City outlines, and each city's flood exposure (shown when you click inside it).
+  const cityExposure = {};
+  async function loadCities() {
+    try {
+      const response = await fetch(`${API_URL}/flood/cities`);
+      if (!response.ok) return;
+      const cities = await response.json();
+      for (const f of cities.features) {
+        const p = f.properties;
+        cityExposure[p.name] = p;
+        const rings = f.geometry.type === "Polygon" ? f.geometry.coordinates : f.geometry.coordinates.flat();
+        cityLayer.add(
+          new Graphic({
+            geometry: { type: "polygon", rings, spatialReference: { wkid: 4326 } },
+            symbol: {
+              type: "simple-fill",
+              color: [0, 0, 0, 0],
+              outline: { color: [30, 58, 95, 0.6], width: 1.2, style: "dash" },
+            },
+          }),
+        );
+      }
+    } catch (err) {
+      // The map still works without this layer.
     }
   }
 
@@ -397,6 +476,7 @@ require([
       loadEdges();
       loadHighways();
       loadCulverts();
+      loadCities();
     }
   });
 });
