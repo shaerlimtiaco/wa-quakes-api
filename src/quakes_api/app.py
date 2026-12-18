@@ -288,3 +288,45 @@ def highways(repo: RepoDep):
         for r in repo.highway_routes()
     ]
     return {"type": "FeatureCollection", "count": len(features), "features": features}
+
+
+@app.get("/culverts")
+def culverts(repo: RepoDep):
+    """WSDOT fish passage barriers in King and Pierce counties, each located on its
+    recorded state route: the route measure (ARM), distance from the route, and how
+    far that ARM is from WSDOT's recorded milepost (SRMP)."""
+    features = []
+    for r in repo.culverts():
+        arm = r["arm"]
+        props = {
+            "site_num": r["site_num"],
+            "road_name": r["road_name"],
+            "stream_name": r["stream_name"],
+            "county": r["county"],
+            "percent_passable": r["percent_passable"],
+            "lineal_gain_m": r["lineal_gain_m"],
+            "recorded_route_id": r["recorded_route_id"],
+            "srmp": r["srmp"],
+            "located": arm is not None,
+            "route_id": r["route_id"] if arm is not None else None,
+            "arm": round(arm, 3) if arm is not None else None,
+            "distance_m": round(r["distance_m"], 1) if arm is not None else None,
+            "srmp_minus_arm": (
+                round(r["srmp"] - arm, 2) if arm is not None and r["srmp"] is not None else None
+            ),
+        }
+        features.append(
+            {
+                "type": "Feature",
+                "id": r["site_num"],
+                "geometry": {"type": "Point", "coordinates": [r["lon"], r["lat"]]},
+                "properties": props,
+            }
+        )
+    located = sum(f["properties"]["located"] for f in features)
+    return {
+        "type": "FeatureCollection",
+        "count": len(features),
+        "located": located,
+        "features": features,
+    }

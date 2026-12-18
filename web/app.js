@@ -17,12 +17,13 @@ require([
   // earthquakes, and the marker for a route + ARM lookup.
   const highwayLayer = new GraphicsLayer({ title: "State highways" });
   const markerLayer = new GraphicsLayer({ title: "Highway location" });
+  const culvertLayer = new GraphicsLayer({ title: "Fish passage barriers" });
   const edgeLayer = new GraphicsLayer({ title: "Magnetic edges" });
   const searchLayer = new GraphicsLayer({ title: "Search area" });
   const faultLayer = new GraphicsLayer({ title: "Faults" });
   const quakeLayer = new GraphicsLayer({ title: "Earthquakes" });
 
-  const map = new Map({ basemap: "osm", layers: [highwayLayer, edgeLayer, searchLayer, faultLayer, quakeLayer, markerLayer] });
+  const map = new Map({ basemap: "osm", layers: [highwayLayer, edgeLayer, searchLayer, faultLayer, culvertLayer, quakeLayer, markerLayer] });
   const view = new MapView({
     container: "viewDiv",
     map,
@@ -87,7 +88,7 @@ require([
   // Clicking the map searches around that spot, unless you clicked an earthquake
   // (then its pop-up opens instead).
   view.on("click", async (event) => {
-    const hit = await view.hitTest(event, { include: [quakeLayer, faultLayer, edgeLayer, markerLayer] });
+    const hit = await view.hitTest(event, { include: [quakeLayer, faultLayer, edgeLayer, markerLayer, culvertLayer] });
     if (hit.results.length > 0) return;
     search(event.mapPoint.latitude, event.mapPoint.longitude);
   });
@@ -306,6 +307,54 @@ require([
     }
   }
 
+  // WSDOT fish passage barriers, each located on its recorded state route.
+  async function loadCulverts() {
+    try {
+      const response = await fetch(`${API_URL}/culverts`);
+      if (!response.ok) return;
+      const culverts = await response.json();
+      for (const f of culverts.features) {
+        const p = f.properties;
+        const located = p.located
+          ? `Route ${Number(p.route_id)} at ARM ${p.arm.toFixed(2)} (${Math.round(p.distance_m)} m from the route)`
+          : "Not located on its recorded route within 1,000 ft";
+        const gain = p.lineal_gain_m == null ? "unknown" : `${(p.lineal_gain_m / 1609.344).toFixed(2)} miles`;
+        culvertLayer.add(
+          new Graphic({
+            geometry: { type: "point", longitude: f.geometry.coordinates[0], latitude: f.geometry.coordinates[1] },
+            symbol: {
+              type: "simple-marker",
+              style: "triangle",
+              size: 9,
+              color: p.located ? [13, 148, 136, 0.9] : [156, 163, 175, 0.9],
+              outline: { color: "white", width: 0.8 },
+            },
+            attributes: {
+              stream: p.stream_name ?? "Unnamed stream",
+              road: p.road_name ?? "not recorded",
+              located,
+              srmp: p.srmp == null ? "not recorded" : p.srmp.toFixed(2),
+              offset: p.srmp_minus_arm == null ? "n/a" : `${p.srmp_minus_arm.toFixed(2)} miles`,
+              passable: p.percent_passable == null ? "unknown" : `${p.percent_passable}%`,
+              gain,
+              site: p.site_num,
+            },
+            popupTemplate: {
+              title: "Fish passage barrier: {stream}",
+              content:
+                "<b>Road (WSDOT record):</b> {road}<br><b>Located:</b> {located}<br>" +
+                "<b>Posted milepost (SRMP):</b> {srmp}<br><b>Milepost minus ARM:</b> {offset}<br>" +
+                "<b>Passable to fish:</b> {passable}<br><b>Habitat opened if fixed:</b> {gain}<br>" +
+                "<i>WSDOT site {site}</i>",
+            },
+          }),
+        );
+      }
+    } catch (err) {
+      // The map still works without this layer.
+    }
+  }
+
   // Magnetic edges from the 1973 aeromagnetic survey. Loaded once, shown all the time.
   async function loadEdges() {
     try {
@@ -347,6 +396,7 @@ require([
     if (ok) {
       loadEdges();
       loadHighways();
+      loadCulverts();
     }
   });
 });

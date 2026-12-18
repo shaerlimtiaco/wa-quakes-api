@@ -29,22 +29,22 @@ VALUES (%(route_id)s, %(part)s, ST_GeomFromText(%(wkt)s, 4326))
 """
 
 
-def fetch_wsdot(session=None):
-    """Download every LRS route feature, page by page, with M values, in WGS84."""
+def fetch_pages(url, params, session=None):
+    """Download every feature from an ArcGIS REST query, page by page.
+
+    WSDOT's services return at most a few hundred features per request and set
+    "exceededTransferLimit" when there are more, so keep asking until they stop.
+    """
     session = session or requests.Session()
     features, offset = [], 0
     while True:
-        params = {
-            "where": "1=1",
-            "outFields": "RouteID",
-            "returnGeometry": "true",
-            "returnM": "true",
-            "outSR": 4326,
+        page_params = {
+            **params,
             "resultOffset": offset,
             "resultRecordCount": PAGE_SIZE,
             "f": "json",
         }
-        r = session.get(LRS_URL, params=params, timeout=120)
+        r = session.get(url, params=page_params, timeout=120)
         r.raise_for_status()
         page = r.json()
         if "error" in page:
@@ -55,6 +55,18 @@ def fetch_wsdot(session=None):
             break
         offset += len(batch)
     return {"features": features}
+
+
+def fetch_wsdot(session=None):
+    """Download every LRS route feature with its M values, in WGS84."""
+    params = {
+        "where": "1=1",
+        "outFields": "RouteID",
+        "returnGeometry": "true",
+        "returnM": "true",
+        "outSR": 4326,
+    }
+    return fetch_pages(LRS_URL, params, session)
 
 
 def is_mainline(route_id):

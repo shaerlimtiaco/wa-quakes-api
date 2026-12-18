@@ -67,6 +67,10 @@ ORDER BY e.edge_id
 
 
 # Linear referencing: which state highway is near a point, and at what route measure?
+# The measure is read in UTM zone 10N meters (EPSG:32610), not in longitude/latitude
+# degrees. In degrees, a degree of longitude is shorter than a degree of latitude here,
+# which skews which spot on a diagonal route counts as "closest" and shifts the measure
+# for points off the route (found by comparing with ArcGIS Pro: up to 0.04 mile).
 # Step 1 shortlists the 20 nearest route parts by bounding box (fast, uses the index).
 # Step 2 measures true distance in meters, keeps parts within the limit, and gives one
 # answer per route (the closest part), so a spot where two routes overlap returns both.
@@ -80,7 +84,7 @@ candidates AS (
 ),
 measured AS (
     SELECT c.route_id,
-           ST_InterpolatePoint(c.geom, p.pt) AS arm,
+           ST_InterpolatePoint(ST_Transform(c.geom, 32610), ST_Transform(p.pt, 32610)) AS arm,
            ST_Distance(ST_Force2D(c.geom)::geography, p.pt::geography) AS distance_m
     FROM candidates c, p
 )
@@ -117,6 +121,30 @@ SELECT route_id,
 FROM highway_routes
 GROUP BY route_id
 ORDER BY route_id
+"""
+
+
+# Each fish passage barrier located on its RECORDED route only, within 1,000 feet
+# (304.8 m), like ArcGIS Pro's Locate Features Along Routes in the wa-highway-lrs
+# project. A barrier recorded on SR 99 is never snapped to I-5 just because I-5 is
+# closer. Barriers that can't be located come back with arm = NULL.
+CULVERTS_SQL = """
+SELECT c.site_num, c.road_name, c.recorded_route_id, c.srmp, c.county, c.stream_name,
+       c.percent_passable, c.lineal_gain_m,
+       ST_X(c.geom::geometry) AS lon, ST_Y(c.geom::geometry) AS lat,
+       loc.route_id, loc.arm, loc.distance_m
+FROM culverts c
+LEFT JOIN LATERAL (
+    SELECT h.route_id,
+           ST_InterpolatePoint(ST_Transform(h.geom, 32610), ST_Transform(c.geom::geometry, 32610))
+               AS arm,
+           ST_Distance(ST_Force2D(h.geom)::geography, c.geom) AS distance_m
+    FROM highway_routes h
+    WHERE h.route_id = c.recorded_route_id
+    ORDER BY ST_Distance(ST_Force2D(h.geom)::geography, c.geom)
+    LIMIT 1
+) loc ON loc.distance_m <= 304.8
+ORDER BY c.site_num
 """
 
 
@@ -172,3 +200,6 @@ class Repo:
 
     def highway_routes(self):
         return self._query(ROUTES_SQL)
+
+    def culverts(self):
+        return self._query(CULVERTS_SQL)

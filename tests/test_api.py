@@ -74,6 +74,23 @@ class FakeRepo:
     def highway_routes(self):
         return [{"route_id": "005", "geometry": {"type": "MultiLineString", "coordinates": []}}]
 
+    def culverts(self):
+        base = {
+            "road_name": "SR 167",
+            "stream_name": "Mill Cr",
+            "county": "King",
+            "percent_passable": "0",
+            "lineal_gain_m": 1200.0,
+            "recorded_route_id": "167",
+            "srmp": 15.5,
+            "lon": -122.25,
+            "lat": 47.35,
+        }
+        return [
+            {**base, "site_num": "1", "route_id": "167", "arm": 15.31234, "distance_m": 22.26},
+            {**base, "site_num": "2", "route_id": None, "arm": None, "distance_m": None},
+        ]
+
     def stats(self):
         return {"total": 166, "largest_magnitude": 3.1, "average_depth_km": Decimal("14.8")}
 
@@ -306,3 +323,17 @@ def test_highways_layer(client_and_repo):
     r = client.get("/highways")
     assert r.status_code == 200
     assert r.json()["features"][0]["properties"] == {"route_id": "005", "route": "Route 5"}
+
+
+def test_culverts(client_and_repo):
+    client, _ = client_and_repo
+    body = client.get("/culverts").json()
+    assert body["count"] == 2
+    assert body["located"] == 1
+    located, not_located = (f["properties"] for f in body["features"])
+    assert located["arm"] == 15.312
+    assert located["distance_m"] == 22.3
+    assert located["srmp_minus_arm"] == 0.19  # 15.5 - 15.312: posted milepost vs ARM
+    assert not_located["located"] is False
+    assert not_located["arm"] is None
+    assert body["features"][0]["geometry"] == {"type": "Point", "coordinates": [-122.25, 47.35]}

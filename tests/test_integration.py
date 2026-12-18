@@ -11,6 +11,8 @@ from datetime import UTC, datetime
 import psycopg
 import pytest
 
+from quakes_api.culverts import INSERT as CULVERT_INSERT
+from quakes_api.culverts import parse_culverts
 from quakes_api.edges import INSERT as EDGE_INSERT
 from quakes_api.edges import parse_edges
 from quakes_api.faults import INSERT as FAULT_INSERT
@@ -344,3 +346,62 @@ def test_highways_layer_is_simplified_lines(repo):
     layer = repo.highway_routes()
     assert [r["route_id"] for r in layer] == ["005", "012"]
     assert layer[0]["geometry"]["type"] in ("MultiLineString", "LineString")
+
+
+# ---------------------------------------------------------------------------
+# Culverts: located on their RECORDED route only, within 1,000 feet (304.8 m).
+
+
+def load_culverts(*points):
+    features = [
+        {
+            "attributes": {"Site_Num": site, "Road_Name": road, "MilePost_Meas": 5.2},
+            "geometry": {"x": lon, "y": lat},
+        }
+        for site, road, lat, lon in points
+    ]
+    rows, _ = parse_culverts({"features": features})
+    with psycopg.connect(TEST_URL) as conn:
+        ensure_schema(conn)
+        conn.execute("TRUNCATE culverts")
+        with conn.cursor() as cur:
+            cur.executemany(CULVERT_INSERT, rows)
+
+
+def test_culverts_located_on_their_recorded_route(repo):
+    # Route 005 runs along latitude 47.5 (measure 0 to 10). Route 099 runs 2.2 km north.
+    load_routes([route("005", EAST), route("099", [[-122.40, 47.52, 0.0], [-122.30, 47.52, 10.0]])])
+    load_culverts(
+        ("on_i5", "I-5", 47.5009, -122.35),  # 100 m from I-5
+        ("says_sr99", "SR 99", 47.5009, -122.35),  # same spot, but recorded on SR 99
+        ("too_far", "I-5", 47.5036, -122.35),  # 400 m from I-5: beyond 1,000 ft
+        ("no_road", None, 47.5, -122.35),
+    )
+    found = {c["site_num"]: c for c in repo.culverts()}
+    assert found["on_i5"]["route_id"] == "005"
+    assert found["on_i5"]["arm"] == pytest.approx(5.0, abs=0.001)
+    assert found["on_i5"]["distance_m"] == pytest.approx(100.0, abs=1.0)
+    # Never snapped to the nearest route when the record names a different one.
+    assert found["says_sr99"]["arm"] is None
+    assert found["too_far"]["arm"] is None
+    assert found["no_road"]["arm"] is None
+    assert len(found) == 4  # unlocated barriers still come back, so none silently disappear
+
+
+def test_measure_on_a_diagonal_route_is_read_in_meters(repo):
+    # A route running northeast for 1,414 m (measure 0 to 10), and a point 200 m off
+    # its midpoint at a right angle. The true measure is 5.0. Reading the measure in
+    # longitude/latitude degrees gives about 4.48, because a degree of longitude is
+    # only about two-thirds as long as a degree of latitude at this latitude.
+    # East-west test routes can't catch this: their right angles survive in degrees.
+    diagonal = [
+        [-122.33621348241662, 47.49151267689914, 0.0],
+        [-122.32282302509859, 47.50043241617288, 10.0],
+    ]
+    load_routes([route("005", diagonal)])
+    (match,) = repo.locate_highway(47.4972561292135, -122.33138016681501, max_m=300)
+    assert match["arm"] == pytest.approx(5.0, abs=0.005)
+    assert match["distance_m"] == pytest.approx(200.0, abs=1.0)
+    load_culverts(("diag", "I-5", 47.4972561292135, -122.33138016681501))
+    (culvert,) = repo.culverts()
+    assert culvert["arm"] == pytest.approx(5.0, abs=0.005)
