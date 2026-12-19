@@ -287,7 +287,12 @@ require([
         ? ` ${c.name}: ${c.buildings_exposed.toLocaleString()} of ${c.buildings_all.toLocaleString()} ` +
           `buildings (${c.pct_buildings_exposed}%) are in flood zones.`
         : "";
-      return here + summary;
+      const q = cityQuakes[at.city];
+      const quakes = q
+        ? ` Earthquakes within 10 miles of ${q.city}'s center in the last 30 days: ${q.earthquakes}` +
+          (q.earthquakes ? ` (strongest M${q.strongest_magnitude}).` : ".")
+        : "";
+      return here + summary + quakes;
     } catch (err) {
       return null;
     }
@@ -295,8 +300,13 @@ require([
 
   // City outlines, and each city's flood exposure (shown when you click inside it).
   const cityExposure = {};
+  const cityQuakes = {};
   async function loadCities() {
     try {
+      const quakeRes = await fetch(`${API_URL}/cities/earthquakes`);
+      if (quakeRes.ok) {
+        for (const q of (await quakeRes.json()).cities) cityQuakes[q.city] = q;
+      }
       const response = await fetch(`${API_URL}/flood/cities`);
       if (!response.ok) return;
       const cities = await response.json();

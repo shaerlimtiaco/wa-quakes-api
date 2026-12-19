@@ -21,13 +21,16 @@ from quakes_api.usgs import fetch_washington, parse_features, read_file
 SQL_DIR = Path(__file__).resolve().parent / "sql"
 
 UPSERT = """
-INSERT INTO earthquakes (id, magnitude, place, occurred_at, depth_km, url, geom)
+INSERT INTO earthquakes (id, magnitude, place, occurred_at, depth_km, url, event_type,
+                         review_status, geom)
 VALUES (%(id)s, %(magnitude)s, %(place)s, %(occurred_at)s, %(depth_km)s, %(url)s,
+        %(event_type)s, %(review_status)s,
         ST_SetSRID(ST_MakePoint(%(lon)s, %(lat)s), 4326)::geography)
 ON CONFLICT (id) DO UPDATE SET
     magnitude = EXCLUDED.magnitude, place = EXCLUDED.place,
     occurred_at = EXCLUDED.occurred_at, depth_km = EXCLUDED.depth_km,
-    url = EXCLUDED.url, geom = EXCLUDED.geom, loaded_at = now()
+    url = EXCLUDED.url, event_type = EXCLUDED.event_type,
+    review_status = EXCLUDED.review_status, geom = EXCLUDED.geom, loaded_at = now()
 """
 
 
@@ -73,9 +76,16 @@ def main(argv=None):
         loaded = upsert_rows(conn, rows)
         total = conn.execute("SELECT count(*) FROM earthquakes").fetchone()[0]
 
+        kinds = conn.execute(
+            "SELECT coalesce(event_type, 'unknown'), count(*) FROM earthquakes"
+            " GROUP BY 1 ORDER BY 2 DESC"
+        ).fetchall()
+        real = conn.execute("SELECT count(*) FROM real_earthquakes").fetchone()[0]
+
     status = "MATCH" if loaded == len(rows) else "MISMATCH"
     print(f"Rows from this load now in table: {loaded}  ({status})")
-    print(f"Table total: {total}")
+    print(f"Table total: {total}  ({', '.join(f'{k}: {n}' for k, n in kinds)})")
+    print(f"Counted as earthquakes (not blasts, explosions or deleted events): {real}")
     return 0
 
 

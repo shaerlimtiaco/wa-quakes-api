@@ -53,6 +53,8 @@ def parse_features(geojson):
             "occurred_at": datetime.fromtimestamp(props["time"] / 1000, tz=UTC),
             "depth_km": coords[2] if len(coords) > 2 else None,
             "url": props.get("url"),
+            "event_type": props.get("type"),  # "earthquake", "quarry blast", "explosion", ...
+            "review_status": props.get("status"),  # "automatic", "reviewed" or "deleted"
             "lon": coords[0],
             "lat": coords[1],
         }

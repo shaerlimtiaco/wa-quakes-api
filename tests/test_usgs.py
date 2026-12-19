@@ -41,3 +41,11 @@ def test_missing_depth_is_none():
 
 def test_empty_feed():
     assert parse_features({"features": []}) == []
+
+
+def test_keeps_event_type_and_review_status():
+    blast = feature("uw3")
+    blast["properties"].update({"type": "quarry blast", "status": "reviewed"})
+    (row,) = parse_features({"features": [blast]})
+    assert row["event_type"] == "quarry blast"
+    assert row["review_status"] == "reviewed"

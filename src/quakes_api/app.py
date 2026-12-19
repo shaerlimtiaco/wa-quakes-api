@@ -409,3 +409,42 @@ def flood_cities(repo: RepoDep):
             {"type": "Feature", "id": r["name"], "geometry": r["geometry"], "properties": props}
         )
     return {"type": "FeatureCollection", "count": len(features), "features": features}
+
+
+# ---------------------------------------------------------------------------
+# Earthquakes near cities: the wa-hazards-dbt project's question, answered live.
+
+
+@app.get("/cities/earthquakes")
+def city_earthquakes(
+    repo: RepoDep,
+    miles: Annotated[
+        float, Query(gt=0, le=50, description="Distance from each city center, in miles")
+    ] = 10,
+):
+    """Earthquakes within `miles` of each of 14 Seattle-Tacoma city centers.
+
+    Per-city counts overlap (one earthquake can be near several cities), so don't add
+    them up: `distinct_earthquakes` is the real number of different earthquakes.
+    """
+    rows, totals = repo.city_earthquakes(miles)
+    cities = [
+        {
+            "city": r["name"],
+            "county": r["county"],
+            "earthquakes": r["earthquakes"],
+            "strongest_magnitude": r["strongest_magnitude"],
+            "most_recent_at": r["most_recent_at"].astimezone(UTC).isoformat()
+            if r["most_recent_at"]
+            else None,
+        }
+        for r in rows
+    ]
+    max_mi = totals["max_distance_mi"]
+    return {
+        "miles": miles,
+        "distinct_earthquakes": totals["distinct_earthquakes"],
+        "city_earthquake_pairs": totals["city_earthquake_pairs"],
+        "farthest_pair_mi": round(max_mi, 2) if max_mi is not None else None,
+        "cities": cities,
+    }

@@ -48,6 +48,7 @@ This is a **validation, not a discovery**. USGS scientists used aeromagnetic dat
 | `GET /flood/at?lat=&lon=` | Whether a spot is in a FEMA flood zone (100-year, 500-year or levee-protected) and which city it's in |
 | `GET /flood/zones?lat=&lon=&km=` | Flood zone polygons within `km` (up to 3) of a point, clipped to that circle |
 | `GET /flood/cities` | Each of 14 cities' flood exposure: buildings and land area by flood risk |
+| `GET /cities/earthquakes?miles=` | Earthquakes within `miles` (default 10) of each of 14 city centers, with the number of distinct earthquakes |
 | `GET /magnetic-edges` | Each magnetic edge with its nearest fault, closest approach and average distance |
 | `GET /docs` | Interactive API documentation |
 
@@ -126,6 +127,13 @@ This reproduces my [postgis-pipeline](https://github.com/shaerlimtiaco/postgis-p
 
 So the two analyses agree on everything except buildings that straddle a flood line, which is a real limit of counting each building by a single point. The 817,520 buildings loaded here are 4 fewer than the original 817,524; all of them fall outside the 14 cities.
 
+## Earthquakes near cities
+
+This answers the question from my [wa-hazards-dbt](https://github.com/shaerlimtiaco/wa-hazards-dbt) project, live: how many earthquakes happened within 10 miles of each Seattle–Tacoma city center? It uses the same 14 city points, the same 10-mile definition, and the same two rules:
+
+- **Count distinct earthquakes.** One earthquake can be near several cities, so per-city counts overlap. In the dbt project, 37 city–earthquake pairs were only 5 different earthquakes, and adding up the cities would have overstated activity more than seven times. The endpoint returns both numbers.
+- **Count only earthquakes.** The USGS feed also lists quarry blasts, explosions and events later marked deleted. Wiring this step in showed that this API had been counting all of them as earthquakes; the dbt project filtered them out. Every earthquake endpoint now uses a `real_earthquakes` view that excludes them, and the loader reports how many of each kind it saw.
+
 ## How it's built
 
 - **PostGIS** `geography` columns, so distances are true kilometers on the Earth's surface, with **GIST spatial indexes**. Nearest-first searches use the `<->` operator.
@@ -142,18 +150,18 @@ Every result above was confirmed more than one way:
 - **Known-answer tests**: test data is placed at known distances (earthquakes 0, 10 and 30 km from Seattle; a magnetic edge exactly 1 km from a fault), so the right answer is known before the code runs.
 - **Edge cases**: missing depths, empty tables, a fault strand that *crosses* an edge rather than following it, overlapping highway routes, gaps between route parts, route IDs typed as numbers, and culverts that must not snap to the wrong route.
 - **Round trips**: a route measure turned into a point and back returns the same measure.
-- **Proof that tests can fail**: the crossing-strand test was run against a deliberately wrong method and failed (3.93 km instead of about 1 km). The highway tests failed when the measure was swapped for the fraction along the line (0.5 instead of 5.0), when route IDs lost their leading zeros, when culverts were allowed to snap to the nearest route instead of their recorded one, when measures were read in degrees instead of meters, when the lowest flood risk won instead of the highest, and when flood zone rings faced the wrong way for the map (which filled a floodway's hole in over farmland until a second click showed the shape changing).
+- **Proof that tests can fail**: the crossing-strand test was run against a deliberately wrong method and failed (3.93 km instead of about 1 km). The highway tests failed when the measure was swapped for the fraction along the line (0.5 instead of 5.0), when route IDs lost their leading zeros, when culverts were allowed to snap to the nearest route instead of their recorded one, when measures were read in degrees instead of meters, when the lowest flood risk won instead of the highest, when a quarry blast was counted as an earthquake, when city counts were added up instead of counting distinct earthquakes, and when flood zone rings faced the wrong way for the map (which filled a floodway's hole in over farmland until a second click showed the shape changing).
 - **Independent checks**: API results were compared with direct database queries, locally and after deployment.
 - **Artifact removal**: magnetic edges hugging the edge of the survey data were removed (5 of 23). The Seattle, Tacoma and Hood Canal matches were rechecked afterward and still held.
 
 ## Tests and CI
 
-104 pytest tests:
+109 pytest tests:
 
-- **Unit tests (74)**: USGS parsing, fault, edge, highway and culvert preparation, FEMA zone classification, the ArcGIS Pro and published-results comparisons, (including paging through WSDOT's service), and every endpoint against a fake repository (GeoJSON shape, validation, 404s, 503s, CORS).
-- **Integration tests (30)**: the real SQL against a real PostGIS database. They run only when `TEST_DATABASE_URL` points to a test-only database.
+- **Unit tests (77)**: USGS parsing, fault, edge, highway and culvert preparation, FEMA zone classification, the ArcGIS Pro and published-results comparisons, (including paging through WSDOT's service), and every endpoint against a fake repository (GeoJSON shape, validation, 404s, 503s, CORS).
+- **Integration tests (32)**: the real SQL against a real PostGIS database. They run only when `TEST_DATABASE_URL` points to a test-only database.
 
-GitHub Actions runs Ruff (lint and format) and all 104 tests against a PostGIS service container on every push, and builds the Docker image. The map's wake-up and retry behavior was tested by simulating a slow server, a server that fails twice before answering, and a local API that isn't running.
+GitHub Actions runs Ruff (lint and format) and all 109 tests against a PostGIS service container on every push, and builds the Docker image. The map's wake-up and retry behavior was tested by simulating a slow server, a server that fails twice before answering, and a local API that isn't running.
 
 ## Develop
 

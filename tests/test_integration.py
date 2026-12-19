@@ -5,6 +5,7 @@ a PostGIS container). Point it at a database used only for tests: every test
 empties the earthquakes table.
 """
 
+import math
 import os
 from datetime import UTC, datetime
 
@@ -28,13 +29,15 @@ pytestmark = pytest.mark.skipif(not TEST_URL, reason="TEST_DATABASE_URL not set"
 SEATTLE = (47.608, -122.335)  # lat, lon
 
 
-def row(fid, lat, lon, mag=1.0):
+def row(fid, lat, lon, mag=1.0, event_type="earthquake", review_status="reviewed"):
     return {
         "id": fid,
         "magnitude": mag,
         "place": "test",
         "depth_km": 10.0,
         "url": "u",
+        "event_type": event_type,
+        "review_status": review_status,
         "occurred_at": datetime(2026, 12, 1, tzinfo=UTC),
         "lat": lat,
         "lon": lon,
@@ -553,3 +556,70 @@ def test_flood_zone_rings_face_the_way_the_map_expects(flood_repo):
     assert ring_area(outer) < 0  # clockwise
     assert ring_area(hole) > 0  # counterclockwise
     assert flood_repo.flood_at(lat, lon)["risk"] is None  # the hole itself is dry
+
+
+# ---------------------------------------------------------------------------
+# Only real earthquakes count, and earthquakes near cities.
+
+
+def test_blasts_explosions_and_deleted_events_are_not_counted(repo):
+    # The four test earthquakes, plus a quarry blast and a deleted event right in
+    # downtown Seattle. Only the earthquakes may show up anywhere.
+    with psycopg.connect(TEST_URL) as conn:
+        upsert_rows(
+            conn,
+            [
+                row("blast", 47.608, -122.335, mag=1.9, event_type="quarry blast"),
+                row("gone", 47.608, -122.335, mag=4.0, review_status="deleted"),
+            ],
+        )
+    assert repo.count() == 4
+    assert repo.stats()["largest_magnitude"] == 3.0  # not the deleted 4.0
+    assert {q["id"] for q in repo.near(47.608, -122.335, km=1)} == {"here"}
+    assert repo.get("blast")["event_type"] == "quarry blast"  # still findable by its id
+
+
+def haversine_mi(lat1, lon1, lat2, lon2):
+    # An independent distance formula, so the test doesn't just repeat the SQL.
+    r = 6371.0088 / 1.609344
+    p1, p2 = math.radians(lat1), math.radians(lat2)
+    dp, dl = p2 - p1, math.radians(lon2 - lon1)
+    a = math.sin(dp / 2) ** 2 + math.cos(p1) * math.cos(p2) * math.sin(dl / 2) ** 2
+    return 2 * r * math.asin(math.sqrt(a))
+
+
+CITY_CENTERS = {
+    "Seattle": (47.6062, -122.3321), "Tacoma": (47.2529, -122.4443),
+    "Federal Way": (47.3223, -122.3126), "Kent": (47.3809, -122.2348),
+    "Auburn": (47.3073, -122.2285), "Renton": (47.4829, -122.2171),
+    "Tukwila": (47.4740, -122.2610), "SeaTac": (47.4436, -122.3016),
+    "Burien": (47.4704, -122.3468), "Des Moines": (47.4018, -122.3243),
+    "Fife": (47.2393, -122.3571), "Milton": (47.2482, -122.3132),
+    "Puyallup": (47.1854, -122.2929), "Lakewood": (47.1718, -122.5185),
+}  # fmt: skip
+
+
+def test_earthquakes_near_cities_known_answers(repo):
+    # One earthquake at Kent's center, a quarry blast there too, and one in Spokane.
+    with psycopg.connect(TEST_URL) as conn:
+        conn.execute("TRUNCATE earthquakes")
+        upsert_rows(
+            conn,
+            [
+                row("kent", 47.3809, -122.2348, mag=2.2),
+                row("kent_blast", 47.3809, -122.2348, mag=1.5, event_type="quarry blast"),
+                row("spokane", 47.658, -117.426, mag=3.0),
+            ],
+        )
+    rows, totals = repo.city_earthquakes(miles=10)
+    expected = {
+        name for name, (lat, lon) in CITY_CENTERS.items()
+        if haversine_mi(lat, lon, 47.3809, -122.2348) <= 10
+    }  # fmt: skip
+    got = {r["name"]: r["earthquakes"] for r in rows}
+    assert len(got) == 14  # every city, including those with none
+    assert {name for name, n in got.items() if n} == expected
+    assert all(n in (0, 1) for n in got.values())  # the blast never counts
+    assert totals["distinct_earthquakes"] == 1  # one earthquake...
+    assert totals["city_earthquake_pairs"] == len(expected)  # ...near several cities
+    assert totals["max_distance_mi"] <= 10

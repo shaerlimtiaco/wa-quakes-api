@@ -125,6 +125,17 @@ class FakeRepo:
             }
         ]
 
+    def city_earthquakes(self, miles):
+        self.last_miles = miles
+        rows = [
+            {"name": "Kent", "county": "King", "earthquakes": 5, "strongest_magnitude": 3.41,
+             "most_recent_at": datetime(2026, 12, 12, 8, 0, tzinfo=UTC)},
+            {"name": "Lakewood", "county": "Pierce", "earthquakes": 0, "strongest_magnitude": None,
+             "most_recent_at": None},
+        ]  # fmt: skip
+        totals = {"distinct_earthquakes": 5, "city_earthquake_pairs": 37, "max_distance_mi": 9.871}
+        return rows, totals
+
     def stats(self):
         return {"total": 166, "largest_magnitude": 3.1, "average_depth_km": Decimal("14.8")}
 
@@ -400,3 +411,21 @@ def test_flood_cities_percentages(client_and_repo):
     assert kent["pct_buildings_exposed"] == 3.9  # 1,300 of 33,386, as published
     assert kent["pct_land_100_year"] == 8.8
     assert kent["pct_land_levee"] == 4.4
+
+
+def test_city_earthquakes(client_and_repo):
+    client, fake = client_and_repo
+    body = client.get("/cities/earthquakes").json()
+    assert fake.last_miles == 10  # the dbt project's definition of "near"
+    assert body["distinct_earthquakes"] == 5
+    assert body["city_earthquake_pairs"] == 37
+    assert body["farthest_pair_mi"] == 9.87
+    kent, lakewood = body["cities"]
+    assert kent["most_recent_at"] == "2026-12-12T08:00:00+00:00"
+    assert lakewood == {"city": "Lakewood", "county": "Pierce", "earthquakes": 0,
+                        "strongest_magnitude": None, "most_recent_at": None}  # fmt: skip
+
+
+def test_city_earthquakes_distance_is_limited(client_and_repo):
+    client, _ = client_and_repo
+    assert client.get("/cities/earthquakes", params={"miles": 500}).status_code == 422

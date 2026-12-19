@@ -14,7 +14,7 @@ NEAR_SQL = """
 SELECT id, magnitude, place, occurred_at, depth_km, url,
        ST_X(geom::geometry) AS lon, ST_Y(geom::geometry) AS lat,
        ST_Distance(geom, ST_MakePoint(%(lon)s, %(lat)s)::geography) / 1000 AS distance_km
-FROM earthquakes
+FROM real_earthquakes
 WHERE ST_DWithin(geom, ST_MakePoint(%(lon)s, %(lat)s)::geography, %(meters)s)
   AND (%(min_mag)s::float IS NULL OR magnitude >= %(min_mag)s::float)
 ORDER BY distance_km
@@ -22,7 +22,7 @@ LIMIT %(limit)s
 """
 
 ONE_SQL = """
-SELECT id, magnitude, place, occurred_at, depth_km, url,
+SELECT id, magnitude, place, occurred_at, depth_km, url, event_type,
        ST_X(geom::geometry) AS lon, ST_Y(geom::geometry) AS lat
 FROM earthquakes WHERE id = %(id)s
 """
@@ -236,6 +236,28 @@ ORDER BY e.total DESC, e.name
 """
 
 
+# Earthquakes near each city center, the same question as the wa-hazards-dbt project.
+# Every city comes back, including cities with none (a left join). One earthquake can be
+# near several cities, so the per-city counts overlap: DISTINCT_QUAKES_SQL gives the true
+# number of different earthquakes.
+CITY_QUAKES_SQL = """
+SELECT c.name, c.county,
+       count(q.id)          AS earthquakes,
+       max(q.magnitude)     AS strongest_magnitude,
+       max(q.occurred_at)   AS most_recent_at
+FROM city_centers c
+LEFT JOIN real_earthquakes q ON ST_DWithin(c.geom, q.geom, %(meters)s)
+GROUP BY c.name, c.county
+ORDER BY count(q.id) DESC, c.name
+"""
+
+DISTINCT_QUAKES_SQL = """
+SELECT count(DISTINCT q.id) AS distinct_earthquakes, count(*) AS city_earthquake_pairs,
+       max(ST_Distance(c.geom, q.geom)) / 1609.344 AS max_distance_mi
+FROM city_centers c JOIN real_earthquakes q ON ST_DWithin(c.geom, q.geom, %(meters)s)
+"""
+
+
 class Repo:
     def __init__(self, url=None):
         load_dotenv()
@@ -248,7 +270,7 @@ class Repo:
             return conn.execute(sql, params or {}).fetchall()
 
     def count(self):
-        return self._query("SELECT count(*) AS n FROM earthquakes")[0]["n"]
+        return self._query("SELECT count(*) AS n FROM real_earthquakes")[0]["n"]
 
     def near(self, lat, lon, km, min_mag=None, limit=50):
         params = {"lat": lat, "lon": lon, "meters": km * 1000, "min_mag": min_mag, "limit": limit}
@@ -270,7 +292,7 @@ class Repo:
         SELECT count(*)                          AS total,
                max(magnitude)                    AS largest_magnitude,
                round(avg(depth_km)::numeric, 1)  AS average_depth_km
-        FROM earthquakes
+        FROM real_earthquakes
         """
         return self._query(sql)[0]
 
@@ -301,3 +323,7 @@ class Repo:
 
     def city_exposure(self):
         return self._query(CITY_EXPOSURE_SQL)
+
+    def city_earthquakes(self, miles):
+        params = {"meters": miles * 1609.344}
+        return self._query(CITY_QUAKES_SQL, params), self._query(DISTINCT_QUAKES_SQL, params)[0]
