@@ -20,7 +20,7 @@ from quakes_api.faults import INSERT as FAULT_INSERT
 from quakes_api.flood import analyze
 from quakes_api.highways import INSERT as ROUTE_INSERT
 from quakes_api.highways import parse_routes
-from quakes_api.load import ensure_schema, upsert_rows
+from quakes_api.load import ensure_schema, remove_older_than, upsert_rows
 from quakes_api.repo import Repo
 
 TEST_URL = os.getenv("TEST_DATABASE_URL")
@@ -623,3 +623,19 @@ def test_earthquakes_near_cities_known_answers(repo):
     assert totals["distinct_earthquakes"] == 1  # one earthquake...
     assert totals["city_earthquake_pairs"] == len(expected)  # ...near several cities
     assert totals["max_distance_mi"] <= 10
+
+
+def test_events_older_than_the_window_are_removed(repo):
+    # The four test earthquakes happened on Dec 1. One more from Nov 18 is outside a
+    # window that starts Nov 19 and must go; events on the window's first day stay.
+    with psycopg.connect(TEST_URL) as conn:
+        old = row("old", 47.6, -122.3)
+        old["occurred_at"] = datetime(2026, 11, 18, 23, 59, tzinfo=UTC)
+        edge = row("edge", 47.6, -122.3)
+        edge["occurred_at"] = datetime(2026, 11, 19, 0, 0, tzinfo=UTC)
+        upsert_rows(conn, [old, edge])
+        removed = remove_older_than(conn, datetime(2026, 11, 19, tzinfo=UTC))
+    assert removed == 1
+    assert repo.get("old") is None
+    assert repo.get("edge") is not None
+    assert repo.count() == 5  # the four test earthquakes plus "edge"

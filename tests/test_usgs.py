@@ -2,7 +2,7 @@
 
 from datetime import UTC, datetime
 
-from quakes_api.usgs import parse_features
+from quakes_api.usgs import parse_features, window_start
 
 
 def feature(fid, time_ms=1_700_000_000_000, coords=(-122.3, 47.6, 12.5), mag=2.1):
@@ -49,3 +49,8 @@ def test_keeps_event_type_and_review_status():
     (row,) = parse_features({"features": [blast]})
     assert row["event_type"] == "quarry blast"
     assert row["review_status"] == "reviewed"
+
+
+def test_window_starts_at_midnight_utc():
+    now = datetime(2026, 12, 19, 6, 46, tzinfo=UTC)
+    assert window_start(30, now) == datetime(2026, 11, 19, tzinfo=UTC)

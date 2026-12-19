@@ -137,7 +137,7 @@ This answers the question from my [wa-hazards-dbt](https://github.com/shaerlimti
 ## How it's built
 
 - **PostGIS** `geography` columns, so distances are true kilometers on the Earth's surface, with **GIST spatial indexes**. Nearest-first searches use the `<->` operator.
-- **Loaders that check themselves**: the earthquake loader upserts (`ON CONFLICT DO UPDATE`), so reruns never duplicate events. The fault and edge loaders replace their tables in one transaction. Each loader compares what it loaded with what's in the table and reports `MATCH` or `MISMATCH`.
+- **Loaders that check themselves**: the earthquake loader upserts (`ON CONFLICT DO UPDATE`), so reruns never duplicate events. It also removes events older than the 30-day window, since the feed can no longer refresh them. The fault and edge loaders replace their tables in one transaction. Each loader compares what it loaded with what's in the table and reports `MATCH` or `MISMATCH`.
 - **Migrations**: numbered SQL files run in order at startup, so a missing table is recreated automatically.
 - **Repository pattern and dependency injection**: all SQL lives in `repo.py`, and tests swap in a fake repository.
 - **Docker**: a slim Python image running as a non-root user. Compose adds a database health check, a private network and a persistent volume.
@@ -156,12 +156,12 @@ Every result above was confirmed more than one way:
 
 ## Tests and CI
 
-109 pytest tests:
+111 pytest tests:
 
-- **Unit tests (77)**: USGS parsing, fault, edge, highway and culvert preparation, FEMA zone classification, the ArcGIS Pro and published-results comparisons, (including paging through WSDOT's service), and every endpoint against a fake repository (GeoJSON shape, validation, 404s, 503s, CORS).
-- **Integration tests (32)**: the real SQL against a real PostGIS database. They run only when `TEST_DATABASE_URL` points to a test-only database.
+- **Unit tests (78)**: USGS parsing, fault, edge, highway and culvert preparation, FEMA zone classification, the ArcGIS Pro and published-results comparisons, (including paging through WSDOT's service), and every endpoint against a fake repository (GeoJSON shape, validation, 404s, 503s, CORS).
+- **Integration tests (33)**: the real SQL against a real PostGIS database. They run only when `TEST_DATABASE_URL` points to a test-only database.
 
-GitHub Actions runs Ruff (lint and format) and all 109 tests against a PostGIS service container on every push, and builds the Docker image. The map's wake-up and retry behavior was tested by simulating a slow server, a server that fails twice before answering, and a local API that isn't running.
+GitHub Actions runs Ruff (lint and format) and all 111 tests against a PostGIS service container on every push, and builds the Docker image. The map's wake-up and retry behavior was tested by simulating a slow server, a server that fails twice before answering, and a local API that isn't running.
 
 ## Develop
 

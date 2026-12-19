@@ -14,7 +14,7 @@ from pathlib import Path
 import psycopg
 from dotenv import load_dotenv
 
-from quakes_api.usgs import fetch_washington, parse_features, read_file
+from quakes_api.usgs import fetch_washington, parse_features, read_file, window_start
 
 # The SQL files ship inside the package, so they are found wherever the package is installed.
 # They run in name order (001, 002, ...), so each new table gets the next number.
@@ -59,6 +59,15 @@ def upsert_rows(conn, rows):
     return conn.execute("SELECT count(*) FROM earthquakes WHERE id = ANY(%s)", (ids,)).fetchone()[0]
 
 
+def remove_older_than(conn, cutoff):
+    """Delete events that happened before `cutoff`, and say how many went.
+
+    The USGS feed only covers the window, so an older event can never be refreshed:
+    it would sit in the table while the map says "last 30 days".
+    """
+    return conn.execute("DELETE FROM earthquakes WHERE occurred_at < %s", (cutoff,)).rowcount
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(prog="quakes-load", description=__doc__.splitlines()[0])
     parser.add_argument("--days", type=int, default=30, help="days of data to fetch (default 30)")
@@ -74,6 +83,8 @@ def main(argv=None):
     with psycopg.connect(database_url()) as conn:
         ensure_schema(conn)
         loaded = upsert_rows(conn, rows)
+        # A saved file is a snapshot of its own window, so only a live download prunes.
+        removed = None if args.file else remove_older_than(conn, window_start(args.days))
         total = conn.execute("SELECT count(*) FROM earthquakes").fetchone()[0]
 
         kinds = conn.execute(
@@ -84,6 +95,8 @@ def main(argv=None):
 
     status = "MATCH" if loaded == len(rows) else "MISMATCH"
     print(f"Rows from this load now in table: {loaded}  ({status})")
+    if removed is not None:
+        print(f"Removed events older than the {args.days}-day window: {removed}")
     print(f"Table total: {total}  ({', '.join(f'{k}: {n}' for k, n in kinds)})")
     print(f"Counted as earthquakes (not blasts, explosions or deleted events): {real}")
     return 0

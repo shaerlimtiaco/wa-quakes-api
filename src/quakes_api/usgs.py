@@ -17,9 +17,20 @@ WA_BBOX = {
 }
 
 
+def window_start(days, now=None):
+    """The start of the download window: midnight UTC, `days` days ago.
+
+    USGS is asked for events from this moment on, and the loader removes events
+    older than it, so the table always holds exactly the window.
+    """
+    now = now or datetime.now(UTC)
+    day = (now - timedelta(days=days)).date()
+    return datetime(day.year, day.month, day.day, tzinfo=UTC)
+
+
 def fetch_washington(days=30, timeout=60):
     """Download the last `days` days of Washington earthquakes as GeoJSON."""
-    start = (datetime.now(UTC) - timedelta(days=days)).strftime("%Y-%m-%d")
+    start = window_start(days).strftime("%Y-%m-%d")
     params = {"format": "geojson", "starttime": start, "orderby": "time", **WA_BBOX}
     r = requests.get(FDSN_URL, params=params, timeout=timeout)
     r.raise_for_status()
