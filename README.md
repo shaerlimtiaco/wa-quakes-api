@@ -2,6 +2,10 @@
 
 [![ci](https://github.com/shaerlimtiaco/wa-quakes-api/actions/workflows/ci.yml/badge.svg)](https://github.com/shaerlimtiaco/wa-quakes-api/actions/workflows/ci.yml)
 
+![Puget Sound Hazards Explorer web map](docs/map.png)
+
+**Start here:** click any point on the [live map](https://shaerlimtiaco.github.io/wa-quakes-api/) and it reports nearby earthquakes and faults, the nearest state highway and its route measure, salmon-blocking culverts and FEMA flood risk. Behind it are a PostGIS database, a Python (FastAPI) service and an ArcGIS Maps SDK for JavaScript map, checked by 111 automated tests. The sections below explain what it found, how it's built and how the results were checked.
+
 A geospatial REST API and web map for Washington earthquakes, mapped faults, magnetic edges, state highways, fish passage barriers and FEMA flood exposure. Loaders bring three datasets into **PostGIS**, a **FastAPI** service answers spatial questions and returns **GeoJSON**, and a web map built with the **ArcGIS Maps SDK for JavaScript** displays the results. Everything runs in **Docker**.
 
 ```
@@ -171,6 +175,15 @@ ruff check src tests
 ruff format src tests
 pytest
 ```
+
+## Limitations
+
+- **Cold starts:** the API runs on a free server that sleeps when idle, so the first request after a quiet period can take up to a minute.
+- **Earthquakes cover the last 30 days only.** Older events are removed because the USGS feed no longer updates them, so this isn't a long-term seismic record.
+- **Other layers are snapshots.** Faults, highways, culverts, flood zones and buildings were loaded once (see Data for sources and effective dates) and don't refresh on their own.
+- **Flood exposure counts buildings by FEMA flood zone.** It doesn't model flood depth, building elevation or damage, and Microsoft's building footprints can miss or merge structures.
+- **Coverage is limited:** culverts cover King and Pierce counties, and flood exposure and city earthquake counts cover 14 cities.
+- **The magnetic-edge result is a validation, not a discovery.** It reproduces the published Seattle fault zone location to within about 1 km.
 
 ## Data
 
