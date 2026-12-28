@@ -41,13 +41,26 @@ require([
     url: "data/coverage.geojson",
     title: "Data coverage",
     visible: false,
+    // A source that covers the whole area tells you nothing by its shape, and its fill
+    // would tint the entire map. So: whole-area sources get a thin dashed outline and
+    // no fill; sources that vary (the real finding) get a light fill.
     renderer: {
       type: "unique-value",
-      field: "source",
-      uniqueValueInfos: Object.entries(COVERAGE_COLORS).map(([value, rgb]) => ({
-        value,
-        symbol: { type: "simple-fill", color: [...rgb, 0.12], outline: { color: rgb, width: 1.5 } },
-      })),
+      valueExpression: "IIf($feature.pct_of_region >= 99, $feature.source + '_all', $feature.source)",
+      uniqueValueInfos: Object.entries(COVERAGE_COLORS).flatMap(([source, rgb]) => [
+        {
+          value: source,
+          symbol: { type: "simple-fill", color: [...rgb, 0.18], outline: { color: rgb, width: 1.5 } },
+        },
+        {
+          value: `${source}_all`,
+          symbol: {
+            type: "simple-fill",
+            color: [0, 0, 0, 0],
+            outline: { color: [...rgb, 0.8], width: 1.25, style: "dash" },
+          },
+        },
+      ]),
     },
   });
 
@@ -79,12 +92,24 @@ require([
     .then(({ features }) => {
       const items = features
         .map((f) => f.attributes)
-        .sort((a, b) => b.pct_of_region - a.pct_of_region)
+        .sort((a, b) => a.pct_of_region - b.pct_of_region) // the sources that vary come first
         .map((a) => {
           const rgb = (COVERAGE_COLORS[a.source] || [107, 114, 128]).join(",");
-          const box = a.shape && a.shape.includes("bounding_box") ? " (rectangles; may include water)" : "";
-          return `<li><span class="swatch" style="border-color: rgb(${rgb}); background: rgba(${rgb}, 0.15)"></span>` +
-            `${a.label}: ${a.files} files, ${a.pct_of_region}% of the area${box}</li>`;
+          const isBox = a.shape && a.shape.includes("bounding_box");
+          const whole = a.pct_of_region >= 99;
+          let text;
+          if (isBox) {
+            text = `${a.files} projects; their rectangles cover the area, but actual lidar may not (it can't see under water)`;
+          } else if (whole) {
+            text = `${a.files} files, covers the whole area`;
+          } else {
+            text = `${a.files} files, ${a.pct_of_region}% of the area`;
+          }
+          // The swatch matches the map: dashed and empty for whole-area sources, filled otherwise.
+          const swatch = whole
+            ? `border: 2px dashed rgb(${rgb}); background: transparent`
+            : `border: 2px solid rgb(${rgb}); background: rgba(${rgb}, 0.2)`;
+          return `<li><span class="swatch" style="${swatch}"></span><strong>${a.label}</strong>: ${text}</li>`;
         });
       coverageLegend.innerHTML = items.join("");
     })
