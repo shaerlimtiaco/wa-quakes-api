@@ -275,8 +275,9 @@ def main(argv=None):
     parser = argparse.ArgumentParser(prog="quakes-coverage", description=__doc__.split("\n")[0])
     sub = parser.add_subparsers(dest="command", required=True)
     b = sub.add_parser("build", help="search the sources and write the coverage files")
-    b.add_argument("--region", nargs=4, type=float, metavar=("W", "E", "S", "N"),
-                   default=PUGET_SOUND)
+    b.add_argument(
+        "--region", nargs=4, type=float, metavar=("W", "E", "S", "N"), default=PUGET_SOUND
+    )
     b.add_argument("--sources", nargs="+", default=list(SOURCES), choices=list(SOURCES))
     b.add_argument("--out", default="data/coverage")
     w = sub.add_parser("web", help="make the small coverage layer for the web map")
@@ -294,8 +295,10 @@ def main(argv=None):
     print()
     print(f"{'Source':30} {'Files':>6} {'w/ shape':>8} {'Shape':>13} {'km2':>9} {'% region':>9}")
     for row in rows:
-        print(f"{row['label']:30} {row['files_found']:>6} {row['files_with_footprint']:>8} "
-              f"{row['shape']:>13} {row['area_km2']:>9} {row['pct_of_region']:>9}")
+        print(
+            f"{row['label']:30} {row['files_found']:>6} {row['files_with_footprint']:>8} "
+            f"{row['shape']:>13} {row['area_km2']:>9} {row['pct_of_region']:>9}"
+        )
     print("\nShape: footprint = the file's real outline; bounding_box = a rectangle around it,")
     print("so its % can overstate coverage (e.g. a lidar project's box includes open water).")
     if failed:

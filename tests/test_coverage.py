@@ -21,8 +21,11 @@ def write_inventory(path, features):
 def square(w, e, s, n, **props):
     return {
         "type": "Feature",
-        "properties": {"filename": props.get("filename", "f.tif"), "url": "https://x/f.tif",
-                       "geometry_kind": "footprint"},
+        "properties": {
+            "filename": props.get("filename", "f.tif"),
+            "url": "https://x/f.tif",
+            "geometry_kind": "footprint",
+        },
         "geometry": box(w, s, e, n).__geo_interface__,
     }
 
@@ -34,10 +37,13 @@ def test_area_is_measured_on_the_earth_not_in_degrees():
 
 
 def test_read_footprints_skips_entries_without_geometry(tmp_path):
-    inv = write_inventory(tmp_path / "wadnr.geojson", [
-        square(-123, -122.5, 47, 47.5),
-        {"type": "Feature", "properties": {"filename": "nogeom"}, "geometry": None},
-    ])
+    inv = write_inventory(
+        tmp_path / "wadnr.geojson",
+        [
+            square(-123, -122.5, 47, 47.5),
+            {"type": "Feature", "properties": {"filename": "nogeom"}, "geometry": None},
+        ],
+    )
     found, gdf = coverage.read_footprints(inv, "wadnr")
     assert found == 2
     assert len(gdf) == 1
@@ -51,10 +57,13 @@ def test_missing_inventory_means_nothing_found(tmp_path):
 
 
 def test_clip_trims_footprints_and_drops_ones_outside(tmp_path):
-    inv = write_inventory(tmp_path / "etopo.geojson", [
-        square(-124, -122, 46, 48),   # half outside: gets trimmed
-        square(-130, -129, 40, 41),   # fully outside: dropped
-    ])
+    inv = write_inventory(
+        tmp_path / "etopo.geojson",
+        [
+            square(-124, -122, 46, 48),  # half outside: gets trimmed
+            square(-130, -129, 40, 41),  # fully outside: dropped
+        ],
+    )
     _found, gdf = coverage.read_footprints(inv, "etopo")
     clipped = coverage.clip_to_region(gdf, REGION)
     assert len(clipped) == 1
@@ -97,8 +106,7 @@ def test_one_failing_source_does_not_stop_the_rest(tmp_path, monkeypatch):
     def fake_discover(module, region, workdir):
         if module == "tnm":
             raise RuntimeError("service down")
-        return write_inventory(tmp_path / "inv" / f"{module}.geojson",
-                               [square(-123, -122, 47, 48)])
+        return write_inventory(tmp_path / "inv" / f"{module}.geojson", [square(-123, -122, 47, 48)])
 
     monkeypatch.setattr(coverage, "discover", fake_discover)
     _fp, rows, failed = coverage.build(REGION, tmp_path / "out", ["tnm", "etopo"])
