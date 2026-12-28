@@ -12,7 +12,8 @@ require([
   "esri/Graphic",
   "esri/geometry/Circle",
   "esri/geometry/Point",
-], (Map, MapView, GraphicsLayer, Graphic, Circle, Point) => {
+  "esri/layers/GeoJSONLayer",
+], (Map, MapView, GraphicsLayer, Graphic, Circle, Point, GeoJSONLayer) => {
   // Layers, bottom to top: highways, magnetic edges, search circle, faults,
   // earthquakes, and the marker for a route + ARM lookup.
   const cityLayer = new GraphicsLayer({ title: "Cities (flood exposure)" });
@@ -25,7 +26,32 @@ require([
   const faultLayer = new GraphicsLayer({ title: "Faults" });
   const quakeLayer = new GraphicsLayer({ title: "Earthquakes" });
 
-  const map = new Map({ basemap: "osm", layers: [cityLayer, floodLayer, highwayLayer, edgeLayer, searchLayer, faultLayer, culvertLayer, quakeLayer, markerLayer] });
+  // What elevation data exists here: one outline per public source, found with
+  // Fetchez (see "Data coverage map" in the README). It's a static file next to this
+  // page, so it works even while the API is asleep. Hidden until the box is checked.
+  const COVERAGE_COLORS = {
+    wadnr: [22, 163, 74],     // WA DNR lidar: green
+    tnm: [124, 58, 237],      // USGS 3DEP: purple
+    dav: [234, 88, 12],       // NOAA Digital Coast lidar: orange
+    nos_hydro: [8, 145, 178], // NOAA hydrographic surveys: teal
+    charts: [37, 99, 235],    // NOAA charts: blue
+    multibeam: [190, 24, 93], // NOAA multibeam: pink
+  };
+  const coverageLayer = new GeoJSONLayer({
+    url: "data/coverage.geojson",
+    title: "Data coverage",
+    visible: false,
+    renderer: {
+      type: "unique-value",
+      field: "source",
+      uniqueValueInfos: Object.entries(COVERAGE_COLORS).map(([value, rgb]) => ({
+        value,
+        symbol: { type: "simple-fill", color: [...rgb, 0.12], outline: { color: rgb, width: 1.5 } },
+      })),
+    },
+  });
+
+  const map = new Map({ basemap: "osm", layers: [coverageLayer, cityLayer, floodLayer, highwayLayer, edgeLayer, searchLayer, faultLayer, culvertLayer, quakeLayer, markerLayer] });
   const view = new MapView({
     container: "viewDiv",
     map,
@@ -39,6 +65,33 @@ require([
   const magSelect = document.getElementById("minMag");
   const statusEl = document.getElementById("status");
   const listEl = document.getElementById("results");
+
+  // The coverage toggle and its legend (built from the file, so the numbers always
+  // match the last coverage run).
+  const coverageToggle = document.getElementById("coverageToggle");
+  const coverageLegend = document.getElementById("coverageLegend");
+  coverageToggle.addEventListener("change", () => {
+    coverageLayer.visible = coverageToggle.checked;
+    coverageLegend.hidden = !coverageToggle.checked;
+  });
+  coverageLayer
+    .queryFeatures({ where: "1=1", outFields: ["*"], returnGeometry: false })
+    .then(({ features }) => {
+      const items = features
+        .map((f) => f.attributes)
+        .sort((a, b) => b.pct_of_region - a.pct_of_region)
+        .map((a) => {
+          const rgb = (COVERAGE_COLORS[a.source] || [107, 114, 128]).join(",");
+          const box = a.shape && a.shape.includes("bounding_box") ? " (rectangles; may include water)" : "";
+          return `<li><span class="swatch" style="border-color: rgb(${rgb}); background: rgba(${rgb}, 0.15)"></span>` +
+            `${a.label}: ${a.files} files, ${a.pct_of_region}% of the area${box}</li>`;
+        });
+      coverageLegend.innerHTML = items.join("");
+    })
+    .catch(() => {
+      // No coverage file published yet: hide the option instead of showing a broken one.
+      document.getElementById("coverageBox").hidden = true;
+    });
 
   radiusInput.addEventListener("input", () => {
     radiusLabel.textContent = radiusInput.value;
