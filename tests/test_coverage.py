@@ -117,7 +117,8 @@ def test_every_source_is_a_real_fetchez_module():
 def test_bounding_boxes_are_labeled(tmp_path):
     feat = square(-123, -122, 47, 48)
     feat["properties"]["geometry_kind"] = ""
-    feat["properties"]["metadata_json"] = json.dumps({"geometry_is_bbox": True})
+    # the way Fetchez's inventory hook writes it: module notes nested under "metadata"
+    feat["properties"]["metadata_json"] = json.dumps({"metadata": {"geometry_is_bbox": True}})
     inv = write_inventory(tmp_path / "wadnr.geojson", [feat])
     _found, gdf = coverage.read_footprints(inv, "wadnr")
     (row,) = coverage.summarize(gdf, {"wadnr": 1}, REGION)

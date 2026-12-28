@@ -107,7 +107,11 @@ def read_footprints(inventory, module):
             meta = json.loads(props.get("metadata_json") or "{}")
         except (TypeError, ValueError):
             meta = {}
-        if not kind and isinstance(meta, dict) and meta.get("geometry_is_bbox"):
+        # Fetchez keeps a module's own notes under "metadata" (WA DNR flags its
+        # project rectangles there with geometry_is_bbox).
+        notes = meta.get("metadata", {}) if isinstance(meta, dict) else {}
+        is_box = isinstance(notes, dict) and notes.get("geometry_is_bbox")
+        if not kind and (is_box or (isinstance(meta, dict) and meta.get("geometry_is_bbox"))):
             kind = "bounding_box"
         rows.append(
             {
