@@ -11,6 +11,7 @@ dependencies = ["psycopg[binary]>=3.1", "requests", "python-dotenv", "fastapi", 
 
 [project.optional-dependencies]
 dev = ["pytest", "ruff", "httpx"]
+coverage = ["fetchez"]
 
 [project.scripts]
 quakes-load = "quakes_api.load:main"
@@ -19,6 +20,7 @@ quakes-edges = "quakes_api.edges:main"
 quakes-highways = "quakes_api.highways:main"
 quakes-culverts = "quakes_api.culverts:main"
 quakes-flood = "quakes_api.flood:main"
+quakes-coverage = "quakes_api.coverage:main"
 
 [tool.setuptools.package-data]
 quakes_api = ["sql/*.sql"]

@@ -182,3 +182,14 @@ pytest
 - Buildings: [Microsoft US Building Footprints](https://github.com/microsoft/USBuildingFootprints). Cities: U.S. Census Bureau place boundaries.
 - Magnetic edges: derived from a 1973 Puget Sound aeromagnetic survey in [puget-aeromag](https://github.com/shaerlimtiaco/puget-aeromag).
 - Reference: Blakely, R.J., Wells, R.E., Weaver, C.S., and Johnson, S.Y., 2002, Location, structure, and seismicity of the Seattle fault zone, Washington: Evidence from aeromagnetic anomalies, geologic mapping, and seismic-reflection data: GSA Bulletin, v. 114, p. 169–177, https://doi.org/10.1130/0016-7606(2002)114<0169:LSASOT>2.0.CO;2
+
+## Data coverage map (Fetchez)
+
+`quakes-coverage` answers "what elevation data exists here?" for Puget Sound. It uses [Fetchez](https://github.com/continuous-dems/fetchez), an open-source data discovery tool from CIRES/NOAA that I contribute to, to search nine public sources (WA DNR lidar, USGS 3DEP, NOAA Digital Coast, NOAA multibeam, NOAA hydrographic surveys, NOAA charts, Copernicus DEM, NASADEM, ETOPO) **without downloading any data**. Each search result carries the footprint of the file it describes.
+
+```
+pip install -e ".[coverage]"
+quakes-coverage build
+```
+
+It writes `data/coverage/coverage.geojson` (one footprint per file, clipped to the region) and `coverage_summary.csv` (per source: files found, area covered in km², percent of the region). Area is measured on the WGS 84 ellipsoid, and overlapping tiles are merged first so they aren't counted twice. If one source is down, the rest still run.
