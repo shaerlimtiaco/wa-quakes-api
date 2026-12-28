@@ -63,7 +63,7 @@ def test_clip_trims_footprints_and_drops_ones_outside(tmp_path):
 
 def test_overlapping_tiles_are_not_double_counted():
     gdf = gpd.GeoDataFrame(
-        {"source": ["dav", "dav"]},
+        {"source": ["dav", "dav"], "geometry_kind": ["footprint", "footprint"]},
         geometry=[box(-123, 47, -122.5, 48), box(-123, 47, -122.5, 48)],  # same tile twice
         crs="EPSG:4326",
     )
@@ -104,3 +104,21 @@ def test_one_failing_source_does_not_stop_the_rest(tmp_path, monkeypatch):
     _fp, rows, failed = coverage.build(REGION, tmp_path / "out", ["tnm", "etopo"])
     assert failed == ["tnm"]
     assert [r["source"] for r in rows] == ["etopo"]
+
+
+def test_every_source_is_a_real_fetchez_module():
+    """A misspelled module name fails at search time, so check the names up front."""
+    recipe = pytest.importorskip("fetchez.recipe")
+
+    for name in coverage.SOURCES:
+        recipe.resolve_component(name, recipe.ModuleRegistry, recipe.FetchModule)
+
+
+def test_bounding_boxes_are_labeled(tmp_path):
+    feat = square(-123, -122, 47, 48)
+    feat["properties"]["geometry_kind"] = ""
+    feat["properties"]["metadata_json"] = json.dumps({"geometry_is_bbox": True})
+    inv = write_inventory(tmp_path / "wadnr.geojson", [feat])
+    _found, gdf = coverage.read_footprints(inv, "wadnr")
+    (row,) = coverage.summarize(gdf, {"wadnr": 1}, REGION)
+    assert row["shape"] == "bounding_box"

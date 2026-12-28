@@ -40,8 +40,8 @@ SOURCES = {
     "wadnr": ("WA DNR lidar", "land"),
     "tnm": ("USGS 3DEP (The National Map)", "land"),
     "dav": ("NOAA Digital Coast lidar", "coast"),
-    "multibeam": ("NOAA multibeam bathymetry", "seafloor"),
-    "hydronos": ("NOAA hydrographic surveys", "seafloor"),
+    "multibeam": ("NOAA multibeam bathymetry", "seafloor"),  # lists files, no outlines
+    "nos_hydro": ("NOAA hydrographic surveys", "seafloor"),
     "charts": ("NOAA nautical charts", "seafloor"),
     "copernicus": ("Copernicus DEM", "global"),
     "nasadem": ("NASADEM", "global"),
@@ -101,6 +101,13 @@ def read_footprints(inventory, module):
         if not geom:
             continue
         props = feature.get("properties") or {}
+        kind = props.get("geometry_kind") or ""
+        try:
+            meta = json.loads(props.get("metadata_json") or "{}")
+        except (TypeError, ValueError):
+            meta = {}
+        if not kind and isinstance(meta, dict) and meta.get("geometry_is_bbox"):
+            kind = "bounding_box"
         rows.append(
             {
                 "source": module,
@@ -108,7 +115,7 @@ def read_footprints(inventory, module):
                 "holds": holds,
                 "filename": props.get("filename") or "",
                 "url": props.get("url") or "",
-                "geometry_kind": props.get("geometry_kind") or "",
+                "geometry_kind": kind or "unknown",
                 "geometry": shape(geom),
             }
         )
@@ -139,6 +146,7 @@ def summarize(footprints, counts, region):
         label, holds = SOURCES.get(module, (module, ""))
         mine = footprints[footprints["source"] == module] if not footprints.empty else footprints
         covered = geodesic_area_km2(unary_union(list(mine.geometry))) if len(mine) else 0.0
+        kinds = sorted(set(mine["geometry_kind"])) if len(mine) else []
         rows.append(
             {
                 "source": module,
@@ -146,6 +154,7 @@ def summarize(footprints, counts, region):
                 "holds": holds,
                 "files_found": found,
                 "files_with_footprint": len(mine),
+                "shape": "+".join(kinds),
                 "area_km2": round(covered, 1),
                 "pct_of_region": round(100 * covered / region_km2, 1) if region_km2 else 0.0,
             }
@@ -190,6 +199,7 @@ def build(region, out, sources, workdir=None):
                 "holds",
                 "files_found",
                 "files_with_footprint",
+                "shape",
                 "area_km2",
                 "pct_of_region",
             ],
@@ -226,10 +236,12 @@ def main(argv=None):
 
     _footprints, rows, failed = build(tuple(args.region), args.out, args.sources)
     print()
-    print(f"{'Source':32} {'Files':>6} {'w/ footprint':>12} {'km2':>9} {'% region':>9}")
+    print(f"{'Source':30} {'Files':>6} {'w/ shape':>8} {'Shape':>13} {'km2':>9} {'% region':>9}")
     for row in rows:
-        print(f"{row['label']:32} {row['files_found']:>6} {row['files_with_footprint']:>12} "
-              f"{row['area_km2']:>9} {row['pct_of_region']:>9}")
+        print(f"{row['label']:30} {row['files_found']:>6} {row['files_with_footprint']:>8} "
+              f"{row['shape']:>13} {row['area_km2']:>9} {row['pct_of_region']:>9}")
+    print("\nShape: footprint = the file's real outline; bounding_box = a rectangle around it,")
+    print("so its % can overstate coverage (e.g. a lidar project's box includes open water).")
     if failed:
         print(f"\nSkipped (error): {', '.join(failed)}")
     print(f"\nWrote {Path(args.out) / 'coverage.geojson'} and coverage_summary.csv")
