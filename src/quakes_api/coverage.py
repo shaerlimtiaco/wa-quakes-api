@@ -9,6 +9,7 @@ Examples:
     quakes-coverage build                    (search every source, write data/coverage/)
     quakes-coverage build --sources wadnr nasadem
     quakes-coverage build --region -123.4 -121.9 46.9 48.5 --out data/coverage
+    quakes-coverage web                      (make the small map layer in web/data/)
 
 Writes:
     coverage.geojson      one footprint per file found, clipped to the region
@@ -209,6 +210,48 @@ def build(region, out, sources, workdir=None):
     return footprints, rows, failed
 
 
+# The global grids (Copernicus, NASADEM, ETOPO) cover every inch of the region, so on
+# a map they'd just be one big square. The web layer shows the sources that vary.
+WEB_SOURCES = ["wadnr", "tnm", "dav", "nos_hydro", "charts", "multibeam"]
+
+
+def web_layer(coverage_dir="data/coverage", out="web/data/coverage.geojson", tolerance=0.002):
+    """Merge each source's footprints into one outline and write a small GeoJSON for the map.
+
+    One shape per source keeps the file small enough to load in a browser (thousands of
+    lidar tiles become one outline). `tolerance` simplifies edges by about 200 m, which
+    doesn't change the picture at regional zoom. Each feature carries the summary numbers.
+    """
+    coverage_dir, out = Path(coverage_dir), Path(out)
+    footprints = gpd.read_file(coverage_dir / "coverage.geojson")
+    with open(coverage_dir / "coverage_summary.csv", newline="", encoding="utf-8") as fh:
+        summary = {row["source"]: row for row in csv.DictReader(fh)}
+
+    rows = []
+    for module in WEB_SOURCES:
+        mine = footprints[footprints["source"] == module] if len(footprints) else footprints
+        if not len(mine):
+            continue
+        outline = unary_union(list(mine.geometry)).simplify(tolerance, preserve_topology=True)
+        info = summary.get(module, {})
+        label, holds = SOURCES.get(module, (module, ""))
+        rows.append(
+            {
+                "source": module,
+                "label": label,
+                "holds": holds,
+                "files": int(info.get("files_with_footprint") or len(mine)),
+                "shape": info.get("shape", ""),
+                "pct_of_region": float(info.get("pct_of_region") or 0),
+                "geometry": outline,
+            }
+        )
+    out.parent.mkdir(parents=True, exist_ok=True)
+    layer = gpd.GeoDataFrame(rows, geometry="geometry", crs="EPSG:4326") if rows else _empty()
+    layer.to_file(out, driver="GeoJSON", COORDINATE_PRECISION=5)
+    return layer
+
+
 def _empty():
     return gpd.GeoDataFrame(
         {
@@ -232,7 +275,16 @@ def main(argv=None):
                    default=PUGET_SOUND)
     b.add_argument("--sources", nargs="+", default=list(SOURCES), choices=list(SOURCES))
     b.add_argument("--out", default="data/coverage")
+    w = sub.add_parser("web", help="make the small coverage layer for the web map")
+    w.add_argument("--coverage", default="data/coverage", help="folder that build wrote")
+    w.add_argument("--out", default="web/data/coverage.geojson")
     args = parser.parse_args(argv)
+
+    if args.command == "web":
+        layer = web_layer(args.coverage, args.out)
+        size_kb = Path(args.out).stat().st_size / 1024
+        print(f"Wrote {args.out}: {len(layer)} sources, {size_kb:.0f} KB")
+        return 0
 
     _footprints, rows, failed = build(tuple(args.region), args.out, args.sources)
     print()

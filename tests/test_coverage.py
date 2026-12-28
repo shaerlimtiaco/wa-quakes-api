@@ -122,3 +122,23 @@ def test_bounding_boxes_are_labeled(tmp_path):
     _found, gdf = coverage.read_footprints(inv, "wadnr")
     (row,) = coverage.summarize(gdf, {"wadnr": 1}, REGION)
     assert row["shape"] == "bounding_box"
+
+
+def test_web_layer_is_one_outline_per_source_without_global_grids(tmp_path, monkeypatch):
+    fake = {
+        # two tiles that touch
+        "wadnr": [square(-123, -122.8, 47, 47.2), square(-122.8, -122.6, 47, 47.2)],
+        "nasadem": [square(-123, -122, 47, 48)],
+    }
+
+    def fake_discover(module, region, workdir):
+        return write_inventory(tmp_path / "inv" / f"{module}.geojson", fake[module])
+
+    monkeypatch.setattr(coverage, "discover", fake_discover)
+    coverage.build(REGION, tmp_path / "cov", ["wadnr", "nasadem"])
+    layer = coverage.web_layer(tmp_path / "cov", tmp_path / "web" / "coverage.geojson")
+
+    assert list(layer["source"]) == ["wadnr"]  # global grid left off the map
+    assert layer.iloc[0]["files"] == 2
+    assert layer.iloc[0].geometry.geom_type == "Polygon"  # two tiles merged into one shape
+    assert (tmp_path / "web" / "coverage.geojson").exists()

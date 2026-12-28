@@ -179,3 +179,35 @@ footer {
 .legend .z100 { background: rgba(37, 99, 235, 0.35); border: 1px solid rgb(37, 99, 235); }
 .legend .z500 { background: rgba(245, 158, 11, 0.35); border: 1px solid rgb(245, 158, 11); }
 .legend .zlev { background: rgba(107, 114, 128, 0.35); border: 1px solid rgb(107, 114, 128); }
+
+/* Data coverage toggle and its legend */
+.coverage-box {
+  margin: 10px 0 14px;
+  padding: 8px 10px;
+  background: #f3f4f6;
+  border-radius: 6px;
+}
+.coverage-box .check {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: 600;
+  margin: 0;
+}
+.coverage-legend {
+  list-style: none;
+  margin: 8px 0 0;
+  padding: 0;
+  font-size: 13px;
+}
+.coverage-legend li {
+  margin: 3px 0;
+}
+.coverage-legend .swatch {
+  display: inline-block;
+  width: 12px;
+  height: 12px;
+  margin-right: 6px;
+  vertical-align: -1px;
+  border: 2px solid;
+}
